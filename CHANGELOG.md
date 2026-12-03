@@ -6,50 +6,51 @@ Format: [Keep a Changelog](https://keepachangelog.com), versions: [Semantic Vers
 
 ### Added
 
-* **GitHub: Diff File** (menu, text area, side bar, command palette; current or clicked file): the difference between the local file and its version on the branch head as a unified diff in a scratch tab with diff highlighting; the way to look at a Conflict, Commit, Download or (older) file before deciding. A file with unsaved changes asks whether the current (unsaved) or the saved state is compared (Current / Saved / Cancel); a file that is not on GitHub is reported in a dialog ("<file> was not found on GitHub!"). The tab is named after the file, with its folder behind when another open file has the same name
-* **Diff Unsaved Changes…** (menu, palette, text area, tab header, side bar; any open file with unsaved changes, no project needed): the unsaved changes against the saved file as a unified diff in a scratch tab - what Sublime's "Show Unsaved Changes" writes to the console, as a tab
-* **Revert File** next to it in the same menus: Sublime's File > Revert for the clicked tab or side bar file (Sublime's own `revert` only knows the active view); enabled for a file with unsaved changes; any file, no project needed
-* **Promoted repo folder**: settings `promote_repo_folder` (false / true / "duplicate") and `promoted_folder_badge` (default ★): the repo folder gets its own entry in the side bar's folders above the root folder, named `repo ★`; with true the root folder hides it, with "duplicate" it shows it too. Checked when a project loads, when the project file is saved and at plugin load; the entry is added once, never moved or removed (false = hands off). New Project writes the setting as false
-* The side bar captions for one or several clicked files are given by the menu entry: `ghl_commit` and `ghl_download` take `one` / `many` (the former hard-coded texts remain the fallback), so no caption is in the code any more
-* A block of GitHub entries in Sublime's Project menu (Show Project Changes, Sync, Download, Commit All, Create Release, Move Tag, New Project, Settings) that exists only in a GitHub Light project: the entries carry `"hide_outside": true`, which makes a command hide instead of greying out
-* Outside a GitHub Light project (a project file with a `github_light` block) the commands are disabled instead of failing with a dialog: Sync, Download, Commit, Show Project Changes, File Review, Create Release, Move Tag grey out in the menus and leave the palette; New Project, Settings and Diff Unsaved Changes stay
-* Setting `output_results` (replaces `show_panel_on_output`, the old key is still read): "console" (the output panel, as before), "tab" (a scratch tab "GitHub Light" that collects the output of all actions until it is closed), "none"
-* Side bar: "GitHub: Sync Folder" and "GitHub: Download Folder" on a folder, "GitHub: Download File(s)" on files, limited to the clicked items like Commit Folder/File; the confirmation dialog and `conflict_and_delete_files` apply as usual
-* **Sync**: a three-way comparison per file (hash at the last sync in the state file, local hash, hash in the branch) decides what happens: changed on one side only → that side wins (download or commit); new on one side → added on the other; deleted on one side since the last sync → deleted on the other; changed on both sides → a conflict. Download and Commit stay as the one-way operations and use the same comparison, limited to their direction
-* Every file gets a category: Unchanged, Download, Download (new), Commit, Commit (new), Conflict, Unknown (on both sides, never synced: handled like a conflict, the newer version suggested; "Both (new)" under the setting "both"), Delete local, Delete GitHub, Keep local/GitHub (prefs) (a deletion the setting forbids), Commit (older) / Download (older) (a one-way operation whose own side is the older one: suggested is to keep the newer version, OK in the confirmation dialog overwrites it anyway)
-* Setting `conflict_and_delete_files` (replaces `delete_files`, the old key is still read): what happens with conflicts and deletions, see the settings file: "never", "both" (the newer file keeps its name, the older is kept locally as `name (YYYY-MM-DD HH_MM).ext`, never synced), "ask", "sync", "always", "chaos"
-* The confirmation dialog (`confirm_file_transfer`, also forced by the setting above): the counts per category and a hint to the console; **OK** / **Cancel**, and **As Suggested** only when there are conflicts to decide ("ask", "sync"): then OK means for Download and Commit the operation's direction for every conflict, for Sync one question per conflict (keep local / keep GitHub / keep both / skip, each also "for all remaining"), and As Suggested takes the suggestions (the newer version wins). Without the dialog the conflicts are asked one by one; with "always"/"chaos" the "(older)" files go as requested
-* The console lists the plan, one line per file, category and path in fixed columns, conflicts with their suggestion behind (`Conflict:   core.md   -> suggested: commit (local newer)`), the number of unchanged files as the last line, below it the GitHub compare link when there are files to look at; then, once the dialogs are answered, `Starting transfer now...` and after the run one line per file done (`Downloaded:`, `Committed:`, `Deleted local:`, `Deleted GitHub:`, a resolved conflict with the name of its dated copy behind), then `Finished` (with the commit id) or `Error:` with the files and reasons
-* Backup: a local file is copied into the `_backup` folder next to the state file before it is deleted or overwritten (not with "chaos"); on GitHub the history is the backup
-* Tab header menu (right-click on a tab): the same entries as the text-area menu, acting on the clicked tab, also when it is not the active one
+* Several repositories in one project (`repositories` list in the project settings, settings per repository; the repository a command acts on follows the clicked or active file, else a quick panel asks)
+* **Add Repository…**: adds a repository to the project through the command input (token, owner, repository from your GitHub list or a new one, repo folder), writes the settings and creates the folder; an existing repository can be downloaded at once, for a new one GitHub's page is opened
+* **Remove Repository…**: one question, then the repo folder goes to the trash and the repository leaves the project settings, side bar and exclude patterns
+* **Commit** and **Add Repository** take a `then` argument: a command run afterwards, with `ghl_ok` telling whether it succeeded; Add Repository also a `folder` preset (used by the TTS Editor package)
+* **Rename Repo Folder…** (side bar on a repo folder): renames the folder and keeps the setting, a promoted side-bar entry and open tabs in step
+* A repo folder renamed by hand is found again by its state file and offered when the project loads or a command runs
+* **Create Release…** and **Move Tag…** ask in the command input (version, label, title); a tag of your own can be typed
+* **GitHub: Diff File**: the local file against its version on GitHub as a diff in a tab
+* **Diff Unsaved Changes…**: the unsaved changes of a file as a diff in a tab
+* **Revert File** for the clicked tab or side bar file
+* Promoted repo folder: the repo folder as its own entry in the side bar (`promote_repo_folder`, `promoted_folder_badge`)
+* A block of GitHub entries in the Project menu, shown only in a GitHub Light project
+* Side bar: Sync Folder, Download Folder and Download File(s), limited to the clicked items
+* Setting `output_results` (replaces `show_panel_on_output`): console, tab or none
+* **Sync** with a three-way comparison per file (last sync, local, GitHub); Download and Commit use the same comparison one way
+* File categories in the console plan (Unchanged, Download, Commit, Conflict, Unknown, Delete, Keep, "(older)"), conflicts with a suggestion
+* Setting `conflict_and_delete_files` (replaces `delete_files`): never, both, ask, sync, always, chaos
+* Confirmation dialog with the counts per category: OK, Cancel, As Suggested; conflicts asked per file where the setting says so
+* Console: the plan and the result one line per file, the GitHub compare link, `Finished` or `Error`
+* Backup of overwritten and deleted local files in `_backup` beside the project file
+* Tab header menu with the entries of the text-area menu
 
 ### Changed
 
-* The compare link stands after the file list of Sync, Download, Commit and Status as two unindented lines, `View diffs for Conflict, Download, Commit (older) on GitHub` (naming only the categories present out of Conflict, Unknown, Download and Commit (older)) and the URL below; it is shown only when the plan holds such a file, as these are the files that have another version on GitHub (it is GitHub's comparison of the last-sync commit with the branch head, one page for all files, not a per-file link)
-* Sync, Download, Commit, Status, Create Release and Move Tag write "… started..." to the console at once, preceded by an empty line, so the wait for GitHub is visible and one action is set off from the last (not with `output_results: "none"`); the console scrolls so that the action's first line is the first visible line and stays there while the output grows
-* Status is called **Show Project Changes…** and shows what a Sync would do, in the same categories as the plan, with the compare link under the same rule (was: its own list of unchanged / to commit / conflicts / untracked / new on GitHub / missing locally)
-* Right-click menus (side bar, text area, tab header): captions start with "GitHub: "; an ellipsis marks the entries that always open something (Show Project Changes…, Diff Unsaved Changes…, Create Release…, Move Tag…, New Project…), the transfer commands carry none, since whether a dialog follows depends on the setting. Each menu shows only what applies to the clicked item, each block starting with a separator. Side bar - a file outside the repo folder: Show Project Changes; a folder other than the repo folder: Show Project Changes; the repo folder and its subfolders: Sync Folder, Commit Folder, Download Folder, Show Project Changes; files in the repo folder: Commit File(s), Download File(s), Show Project Changes, File Review; Diff Unsaved Changes on any open file with unsaved changes. Text area and tab header on a file in the repo folder: Commit File, Show Project Changes, Diff Unsaved Changes, File Review. **File Review** is a submenu (Diff GitHub and Local in Sublime, View / Blame / History on GitHub); Sublime cannot hide a submenu, so its items are disabled instead when the clicked file is not in the repo folder or several files are clicked
-* Menu captions are in the menu files; `description()` in the code only for the side-bar commit of one or several files
-* Key Bindings menu entry: `user_file` written as `${packages}/User/Default (${platform}).sublime-keymap` (Package Control's checker)
-* `confirm_commit` is renamed `confirm_file_transfer`, as it governs the confirmation dialog of Sync, Download and Commit alike (the old key is still read); the former commit dialog (Commit / Open on GitHub / Cancel) and Download's question (Overwrite / Skip them / Cancel) are replaced by it
-* A file counts as changed on both sides (a conflict) not only by the hashes in the state file but also by the dates, because the state file can be wrong: Download does not overwrite a local file that was saved after the last GitHub commit touching it, and Commit treats a GitHub version that is younger than the local file as changed on GitHub; both cases go through the confirmation dialog
-* `Default.sublime-keymap` lists every command, those without a default key commented out with empty keys, ready to copy into the user key bindings
-* The last line of a Download reads "Missing on GitHub (local files exist): …"
-* Release notes tab: a banner above the notes with *Create release* / *Cancel* links; Ctrl+S creates the release as well as Ctrl+Enter; the tab takes the syntax your `.md` files use (was: the default Markdown package's, missing when that package is disabled)
-* Create Release and Move Tag report to the console panel whatever `output_results` says (the setting is about the transfers): "Create Release started...", the notes taken from the changelog, then tag, label, title and the notes actually used (edited in the tab or as in the changelog), and `Finished, release … created: <url>` or `Error: …`
-* **New Project…** (menu bar, palette): the system's folder dialog (Sublime 3: an input panel for the path) chooses or creates the project folder; the project file `<folder name>.sublime-project` is written into it (folder `.`, the `github_light` settings block with `"repo_folder": "repo"`) together with the empty subfolder `repo` as the repo folder, the project opened and its settings shown to configure it at once. The repository on GitHub is not created
-* The `_backup` folder lies beside the project file, so the repo folder holds only what is on GitHub (without a project file it stays inside the repo folder, as before)
-* **Settings** opens three columns when a project is open: the package's default settings (read-only), the user settings and the project file — so a project can be configured with the names and comments in view (default | user as before without a project)
-* "ask_release_details" gets these values:
-  * "all": asks for title and notes
-  * "notes": the tag is used as title, the notes can be edited with the defaults pre-filled:
-    * `"release_notes_from_changelog": false`: empty
-    * `"release_notes_from_changelog": true`: from the `## [Unreleased]` section of `CHANGELOG.md`
-  * "never": everything is filled with the default values of the option above
+* Information and error dialogs all use the same dialog style
+* Output: a transfer starts with a header line (`Commit to owner/repo@main`, the plan follows) instead of "started..." and "Starting transfer now..."; "nothing to do" goes to the console panel only; Diff and Move Tag have no header, Status and Create Release keep one
+* In a Tabletop Simulator Editor project (with that package installed) the transfer output goes to its TTS console (`tts_log`), so a save file's resource update reads as one; the status lines stay in GitHub Light's panel
+* Project file writes clean up the comment blocks Sublime's writer leaves behind when an entry moves
+* Status is **Show Project Changes…** and shows what a Sync would do; with several repositories one block per repository
+* Actions write "… started…" to the console at once; the output starts at the top of the panel
+* Right-click menus restructured: captions with the prefix "GitHub: ", each menu shows only what applies to the clicked item; **File Review** submenu (Diff, View, Blame, History)
+* Outside a GitHub Light project the commands are disabled instead of failing
+* `confirm_commit` renamed `confirm_file_transfer`; it replaces the former commit and download dialogs
+* A file changed on both sides is also recognised by the dates, not only by the state file
+* `Default.sublime-keymap` lists every command, those without a default key commented out
+* Release notes tab with a banner (Create release / Cancel); Ctrl+S creates the release as well as Ctrl+Enter
+* Create Release and Move Tag always report to the console panel
+* **New Project…** uses the system's folder dialog, then the command input asks the project name and the Add Repository steps; the project file is written with the repository at the end, nothing before
+* **Settings** opens three columns in a project: defaults, user settings, project file
+* `ask_release_details` takes "all", "notes" or "never"
+* Key Bindings menu entry writes to the platform's user keymap
 
 ### Fixed
 
-* Side bar: the restriction to the clicked files or folder compares local paths case-insensitively; before, a path spelled differently by Sublime and by the project (drive letter, case) made the run find nothing ("nothing to do" although Status listed files)
+* Side bar: the clicked files or folder are matched case-insensitively (a run found nothing although Status listed files)
 
 ## [v1.0.0] - 2026-11-14
 

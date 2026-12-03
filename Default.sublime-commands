@@ -14,5 +14,6 @@
     { "caption": "GitHub Light: Move Tag", "command": "ghl_move_tag" },
     { "caption": "GitHub Light: New Project", "command": "ghl_new_project" },
     { "caption": "GitHub Light: Add Repository", "command": "ghl_add_repository" },
+    { "caption": "GitHub Light: Remove Repository", "command": "ghl_remove_repository" },
     { "caption": "Preferences: GitHub Light Settings", "command": "ghl_settings" }
 ]

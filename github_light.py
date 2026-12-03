@@ -6,7 +6,7 @@ Change detection uses git's blob hash (sha1 of "blob <size>\\0" + content), comp
 with the branch tree; the hashes of the last sync live in <folder>/.github-sync-hash.json.
 """
 import sublime, sublime_plugin
-import os, re, json, base64, hashlib, fnmatch, threading, webbrowser, datetime, calendar, time, urllib.request, urllib.error, urllib.parse
+import os, re, sys, json, base64, hashlib, fnmatch, threading, webbrowser, datetime, calendar, time, urllib.request, urllib.error, urllib.parse
 
 SETTINGS_FILE = "GitHub Light.sublime-settings"
 PROJECT_KEY = "github_light"
@@ -111,6 +111,125 @@ def repo_then(window, then, files=None, dirs=None, group=None, index=None):
     if r is not None:
         return then(r)
     choose_repo(window, then)
+
+
+def set_project_data_clean(window, pd):
+    """window.set_project_data, then a cleanup of the project file: Sublime's writer pairs the old and the new entries
+    by position and keeps the keys it cannot place as /* ... */ comment blocks (an entry inserted above the root
+    entry leaves the root's old keys commented). The blocks that were not in the file before the write are removed
+    again, with the whitespace-only lines they came with; comments of your own stay as they are."""
+    def read_text(p):
+        with open(p, "rb") as f:
+            return f.read().decode("utf-8-sig")
+
+    def write_text(p, text):
+        with open(p, "wb") as f:
+            f.write(text.encode("utf-8"))
+    path = window.project_file_name()
+    before = read_text(path) if path and os.path.isfile(path) else None
+    window.set_project_data(pd)
+    if before is None:
+        return
+    old = {}
+    for b in re.findall(r"/\*.*?\*/", before, re.S):
+        old[b] = old.get(b, 0) + 1
+
+    def clean():
+        try:
+            text = read_text(path)
+        except (IOError, OSError):
+            return
+        seen, changed = {}, False
+        for b in re.findall(r"/\*.*?\*/", text, re.S):
+            seen[b] = seen.get(b, 0) + 1
+            if seen[b] > old.get(b, 0):                   # a block the write produced
+                text = re.sub(r"[ \t]*" + re.escape(b) + r"[ \t]*\n?", "", text, count=1)
+                changed = True
+        if changed:
+            text = re.sub(r"(?m)^[ \t]+\n", "", text)         # the whitespace-only lines left around them
+            write_text(path, text)                             # Sublime reloads the project file from disk
+    sublime.set_timeout(clean, 300)
+
+
+def set_repo_setting(window, repo, key, value):
+    """Writes one per-repository setting into the project file: into the repository's entry of the "repositories" list,
+    or into the block itself in the one-repository form."""
+    pd = window.project_data() or {}
+    block = pd.setdefault("settings", {}).setdefault(PROJECT_KEY, {})
+    lst = block.get("repositories")
+    if isinstance(lst, list):
+        for e in lst:
+            if isinstance(e, dict) and e.get("repository") == repo.get("repository") and e.get("repo_folder") == repo.get("repo_folder"):
+                e[key] = value
+                break
+    else:
+        block[key] = value
+    set_project_data_clean(window, pd)
+
+
+def folder_setting(window, path):
+    """The value for repo_folder: relative to the project file when the folder lies below it, else absolute."""
+    base = os.path.dirname(window.project_file_name() or "")
+    rel = os.path.relpath(path, base) if base else path
+    return path if rel.startswith("..") or os.path.isabs(rel) else rel.replace(os.sep, "/")
+
+
+def side_bar_entries(window, folder):
+    """The project's top-level "folders" entries that are this folder (a promoted entry) and the root entries that
+    exclude it, as (pd, entries, roots, base)."""
+    pd = window.project_data() or {}
+    base = os.path.dirname(window.project_file_name() or "")
+    folders = pd.get("folders") or []
+
+    def absolute(e):
+        q = e.get("path") or ""
+        return os.path.normcase(os.path.normpath(q if os.path.isabs(q) else os.path.join(base, q)))
+    key = os.path.normcase(os.path.normpath(folder))
+    return pd, [e for e in folders if absolute(e) == key], [e for e in folders if key.startswith(absolute(e) + os.sep)], base
+
+
+def find_moved_folder(window, repo):
+    """A folder that holds the state file of this repository (the repo folder renamed by hand): the siblings of the
+    expected folder and the project's folders are looked at, one level deep. None when there is none."""
+    name = (setting(window, "repository", repo) or "").strip().strip("/")
+    expected = sync_folder(window, repo)
+    places = []
+    if expected:
+        places.append(os.path.dirname(expected))
+    places += list(window.folders() or [])
+    seen = set()
+    for place in places:
+        if not place or not os.path.isdir(place) or os.path.normcase(place) in seen:
+            continue
+        seen.add(os.path.normcase(place))
+        for fn in sorted(os.listdir(place)):
+            d = os.path.join(place, fn)
+            if os.path.isdir(d) and os.path.isfile(os.path.join(d, STATE_FILE)):
+                if load_state(d).get("repository") == name:
+                    return d
+    return None
+
+
+def repo_folder_ok(window, repo, ask=True):
+    """True when the repository's folder exists. A missing one: the folder found by its state file is offered (the
+    setting is updated on OK), else a dialog names the missing folder. ask=False: no dialogs, just the answer."""
+    folder = sync_folder(window, repo)
+    if folder and os.path.isdir(folder):
+        return True
+    if not ask:
+        return False
+    name = repo_name(window, repo)
+    moved = find_moved_folder(window, repo)
+    if moved:
+        if sublime.ok_cancel_dialog("The repo folder of %s does not exist:\n%s\n\nThe folder\n%s\nholds this repository's state file - "
+                                    "was the folder renamed? Use it as the repo folder (the setting is updated)?" % (name, folder, moved), "Use it"):
+            set_repo_setting(window, repo, "repo_folder", folder_setting(window, moved))
+            console(window, "Repository \"%s\": repo folder set to \"%s\"" % (name, moved))
+            return True
+        return False
+    error_dialog("the repo folder of %s does not exist:\n%s\n\nRename it back, or set \"repo_folder\" in the project "
+                          "settings (GitHub > Rename Repo Folder... renames and updates the setting in one go)." % (name, folder))
+    return False
 
 
 def sync_folder(window, repo=None):
@@ -251,8 +370,28 @@ def output_tab(window):
     return v
 
 
-def log(window, text, gap=False):
-    """appends text to the console or the tab; gap: an empty line before it unless the output is still empty"""
+def tts_routed(window):
+    """In a Tabletop Simulator Editor project (a "tts_editor" settings block in the project file) with that package
+    installed, the transfer output goes to its TTS console (its output_results setting decides panel or tab), so the
+    lines of a save file's resource update stay in one place; the status lines (console) stay here."""
+    if window is None or not any(k.startswith("Tabletop Simulator Editor.") for k in sys.modules):
+        return False
+    pd = window.project_data() or {}
+    return isinstance((pd.get("settings") or {}).get("tts_editor"), dict)
+
+
+def tts_log(window, text, block=None):
+    """The line through Tabletop Simulator Editor's tts_log command; block: "start" (the header of an action) or "end"."""
+    tag = "ERR" if text.startswith("Error") else "XFER" if text.startswith("  ") else "INFO"
+    sublime.set_timeout(lambda: window.run_command("tts_log", {"tag": tag, "text": text.strip(), "block": block}), 0)
+
+
+def log(window, text, gap=False, block=None):
+    """appends text to the console or the tab; gap: an empty line before it unless the output is still empty; block: see
+    tts_log (the TTS console groups the lines of an action)"""
+    if window is not None and window.id() not in _panel_only and tts_routed(window):
+        return tts_log(window, text, block)
+
     def do():
         w = window or sublime.active_window()
         if w is None:
@@ -278,8 +417,12 @@ def log(window, text, gap=False):
             if mode == "tab":
                 w.focus_view(view)
         y = _anchor_pos.get(view.id())
-        if y is not None:                                     # showing the panel and appending may scroll: back to the anchor
-            sublime.set_timeout(lambda: view.set_viewport_position((0, y), False), 20)
+        if y is not None:                                     # showing the panel and appending may scroll: back to the anchor -
+            def place():                                      # until the action's output outgrows the view, then the end stays visible
+                end = view.text_to_layout(view.size())[1]
+                h = view.viewport_extent()[1]
+                view.set_viewport_position((0, y if end - y <= h - view.line_height() else end - h + view.line_height()), False)
+            sublime.set_timeout(place, 20)
     sublime.set_timeout(do, 0)
 
 
@@ -289,7 +432,7 @@ def anchor():
 
 
 def started(window, what, panel_only=False):
-    """"<what> started..." in the output, only when the output is shown (it is feedback that something is running);
+    """The header line of an action (what: the command and its inputs, None for none), only when the output is shown;
     either way the output of this action starts at the top of the panel or tab. panel_only: this action (and every log
     line until the next action starts) goes to the console panel whatever output_results says."""
     if window is not None:
@@ -297,12 +440,34 @@ def started(window, what, panel_only=False):
         if panel_only:
             _panel_only.add(window.id())
     anchor()
-    if output_mode(window) != "none":
-        log(window, "%s started..." % what, gap=True)
+    if what and output_mode(window) != "none":
+        log(window, what, gap=True, block="start")
+
+
+def console(window, text):
+    """A status line of something that is not a file transfer (project created, token saved, repository added): to the
+    console panel whatever output_results says, no "started" line; the next transfer takes the output back."""
+    if window is not None:
+        _panel_only.add(window.id())
+    log(window, text)
 
 
 def error(text):
-    sublime.set_timeout(lambda: sublime.error_message("GitHub Light: " + text), 0)
+    sublime.set_timeout(lambda: error_dialog(text), 0)
+
+
+def info(text):
+    """An information dialog (OK), the way Sublime itself shows one; the text starts with a capital."""
+    if text and text[0].islower():
+        text = text[0].upper() + text[1:]
+    sublime.message_dialog(text)
+
+
+def error_dialog(text):
+    """An error dialog (OK), the way Sublime itself shows one; the text starts with a capital."""
+    if text and text[0].islower():
+        text = text[0].upper() + text[1:]
+    sublime.error_message(text)
 
 
 # ---------------------------------------------------------------- API
@@ -469,16 +634,29 @@ def ui(fn, *args):
 
 
 def prepare(window, repo=None):
-    """(api, folder) of a repository (None: the project's first / only one) or None after an error message"""
+    """(api, folder) of a repository (None: the project's first / only one) or None after an error message. A folder
+    that exists but was never synced gets the state file with the repository's name (so a renamed folder can be found)."""
     folder = sync_folder(window, repo)
     if not folder:
         error("No repo folder - open a project or a folder first")
         return None
+    if repo is not None and window is not None and window.project_file_name() and os.path.isdir(os.path.dirname(folder)) \
+            and not repo_folder_ok(window, repo):
+        return None
+    folder = sync_folder(window, repo)                     # may have been updated by repo_folder_ok
     try:
         api = Api(window, repo)
     except ApiError as e:
         error(str(e))
         return None
+    if os.path.isdir(folder):
+        st = load_state(folder)
+        if st.get("repository") != api.repo:
+            st["repository"] = api.repo
+            try:
+                save_state(folder, st)
+            except OSError:
+                pass
     return api, folder
 
 
@@ -498,7 +676,7 @@ def active_file(window):
 def menu_view(window, group=None, index=None):
     """The view a right-click menu means: the clicked tab (the tab header menu passes group and index), else the active
     view."""
-    if group is not None and index is not None:
+    if group is not None and index is not None and group >= 0 and index >= 0:   # -1: the placeholder left unfilled
         views = window.views_in_group(group)
         if 0 <= index < len(views):
             return views[index]
@@ -687,6 +865,7 @@ class Plan(object):
     def __init__(self, op, head, base_tree, state, items, unchanged):
         self.op, self.head, self.base_tree, self.state, self.items, self.unchanged = op, head, base_tree, state, items, unchanged
         self.unchanged_paths = []
+        self.then = None                                      # a command to run after success (see GhlCommitCommand)
 
     def counts(self):
         """[(category, n)] in the order of the categories, zeros omitted"""
@@ -702,6 +881,7 @@ class Plan(object):
 
 
 OP_TITLE = {"sync": "Sync", "download": "Download", "commit": "Commit", "status": "Status"}
+HEADERS = {"sync": "Sync with %s@%s", "download": "Download from %s@%s", "commit": "Commit to %s@%s"}
 
 
 def conflict_rule(it, op, m):
@@ -824,8 +1004,10 @@ def review(window, api, folder, plan):
     op, items, m = plan.op, plan.items, mode(window)
     title = OP_TITLE[op]
     if not items:
-        log(window, "%s: nothing to do, the folder matches %s@%s" % (title, api.repo, api.branch))
+        console(window, "%s: nothing to do, the folder matches %s@%s" % (title, api.repo, api.branch))
+        run_then(window, plan)
         return sublime.status_message("GitHub Light: nothing to %s" % op)
+    started(window, HEADERS[op] % (api.repo, api.branch))
     counts = plan.counts()
     asks = [it for it in items if it.ask]                     # items with a suggestion: conflicts and "(older)" items
     questions = [it for it in asks if it.question and m in ("ask", "sync")]   # conflicts asked per file
@@ -834,11 +1016,12 @@ def review(window, api, folder, plan):
     log(window, plan_text(api, plan))
     forced = (bool(deletions) and (m == "ask" or (m == "sync" and op != "sync"))) or bool(questions)
     if confirm_transfer(window) or forced:
-        msg = "%s %s@%s\n\n%s" % (title, api.repo, api.branch, "\n".join("%s: %d" % (k, n) for k, n in counts))
+        verb = {"commit": "Commit to", "download": "Download from", "sync": "Sync with"}.get(op, title)
+        msg = "%s \"%s@%s\"?\n\nSummary:\n%s" % (verb, api.repo, api.branch, "\n".join("%s: %d" % (k, n) for k, n in counts))
         if questions or older:
             r = sublime.yes_no_cancel_dialog(msg, "OK", "As Suggested")
             if r == sublime.DIALOG_CANCEL:
-                return log(window, "%s cancelled" % title)
+                return log(window, "%s cancelled" % title, block="end")
             if r == sublime.DIALOG_NO:                        # As Suggested: the suggestions stand
                 return message_then_apply(window, api, folder, plan)
             if op != "sync":                                  # OK: the operation's direction for every conflict and "(older)" item
@@ -847,7 +1030,7 @@ def review(window, api, folder, plan):
                 return message_then_apply(window, api, folder, plan)
             return ask_conflicts(window, api, folder, plan, questions, 0, None)
         if not sublime.ok_cancel_dialog(msg, "OK"):
-            return log(window, "%s cancelled" % title)
+            return log(window, "%s cancelled" % title, block="end")
         return message_then_apply(window, api, folder, plan)
     if m in ("always", "chaos") and op != "sync":             # no dialog, no asking: "(older)" items go as requested
         for it in older:
@@ -884,7 +1067,7 @@ def ask_conflicts(window, api, folder, plan, conflicts, i, for_all):
 
     def done(index):
         if index < 0:
-            return log(window, "%s cancelled" % OP_TITLE[plan.op])
+            return log(window, "%s cancelled" % OP_TITLE[plan.op], block="end")
         label, action = choices[index % len(choices)]
         if index >= len(choices):
             return ask_conflicts(window, api, folder, plan, conflicts, i, action)
@@ -909,21 +1092,20 @@ def message_then_apply(window, api, folder, plan):
     sublime.set_timeout(lambda: window.show_input_panel(
         "Commit message:", default,
         lambda msg: run_async(lambda: apply_plan(window, api, folder, plan, msg.strip() or default)),
-        None, lambda: log(window, "%s cancelled (no message)" % OP_TITLE[plan.op])), 150)
+        None, lambda: log(window, "%s cancelled (no message)" % OP_TITLE[plan.op], block="end")), 150)
 
 
 def apply_plan(window, api, folder, plan, message):
     """Worker thread: downloads, dated copies and local deletions first, then one commit with the uploads and the
-    deletions on GitHub. Lists every transferred and deleted file as done, and what went wrong."""
+    deletions on GitHub. Lists every transferred and deleted file as it is done ("Uploaded" when the blob is on GitHub,
+    the commit at the end puts them all on the branch), and what went wrong at the end."""
     w, state, stored = window, plan.state, plan.state["files"]
     title = OP_TITLE[plan.op]
     keep_backup = mode(w) != "chaos"
-    errors, done = [], []
-    if output_mode(w) != "none":
-        log(w, "Starting transfer now...")
+    errors = []
 
     def did(what, it, note=""):
-        done.append("  %-21s %s%s" % (what + ":", it.path, note))
+        log(w, "  %-21s %s%s" % (what + ":", it.path, note))   # as it happens, so a long transfer shows progress
 
     def write_local(it, data):
         if it.local is not None and keep_backup:
@@ -977,6 +1159,7 @@ def apply_plan(window, api, folder, plan, message):
                 errors.append("  %s: %s (commit aborted, nothing was committed)" % (it.path, e))
                 entries = None
                 break
+            did("Uploaded", it)                               # the blob is on GitHub; the commit at the end makes it part of the branch
             entries.append((it.path, sha))
         if entries:
             try:
@@ -990,21 +1173,30 @@ def apply_plan(window, api, folder, plan, message):
                         did("Deleted GitHub", it)
                     else:
                         stored[it.path] = it.local
-                        did("Committed", it)
     if not errors:
         state["head"] = new_head or plan.head                 # the folder now matches this head (except skipped files)
     save_state(folder, state)
-    if done:
-        log(w, "\n".join(done))
     if errors:
-        log(w, "Error:\n" + "\n".join(errors))
+        log(w, "Error:\n" + "\n".join(errors), block="end")
         error("%s: %s failed, see the console" % (title, describe(len(errors), "action")))
+        ui(run_then, w, plan, False)
     else:
-        log(w, "Finished" + (", committed as %s" % new_head[:7] if new_head else ""))
-    ui(sublime.status_message, "GitHub Light: %s %s" % (title.lower(), "failed" if errors else "finished"))
+        log(w, "Finished" + (", committed as %s" % new_head[:7] if new_head else ""), block="end")
+        ui(run_then, w, plan)
+    ui(sublime.status_message, "%s %s" % (title.lower(), "failed" if errors else "finished"))
 
 
-def start(window, op, limit=None, repo=None):
+def run_then(window, then, ok=True):
+    """UI thread: the command a caller asked to run afterwards ({"command": ..., "args": {...}}); ghl_ok in its args tells
+    whether the operation succeeded."""
+    t = getattr(then, "then", then)
+    if isinstance(t, dict) and t.get("command"):
+        args = dict(t.get("args") or {})
+        args["ghl_ok"] = bool(ok)
+        window.run_command(str(t["command"]), args)
+
+
+def start(window, op, limit=None, repo=None, then=None):
     p = prepare(window, repo)
     if not p:
         return
@@ -1015,10 +1207,11 @@ def start(window, op, limit=None, repo=None):
             plan = make_plan(window, api, folder, op, limit)
         except ApiError as e:
             return error(str(e))
+        plan.then = then
         save_state(folder, plan.state)                        # adopted identical files, dropped stale entries
         ui(review, window, api, folder, plan)
     os.makedirs(folder, exist_ok=True)
-    started(window, "%s (%s)" % (OP_TITLE[op], api.repo))
+    started(window, None)                                     # the header comes with the plan (review), or "nothing to do"
     run_async(work)
 
 
@@ -1053,7 +1246,10 @@ def side_bar_visible(window, files=None, dirs=None):
     if not items:
         return False
     r = repo_for(window, items[0])
-    return r is not None and all(repo_for(window, p) is r for p in items)
+    if r is None:
+        return False
+    folder = os.path.normcase(sync_folder(window, r) or "")     # the entries are fresh copies on every call: compare folders
+    return all(os.path.normcase(sync_folder(window, repo_for(window, p) or {}) or "x") == folder for p in items)
 
 
 class GhlSyncCommand(sublime_plugin.WindowCommand):
@@ -1084,7 +1280,10 @@ class GhlDownloadCommand(sublime_plugin.WindowCommand):
     delete_files; a file changed on both sides is asked for (suggested: the newer version). From the side bar
     (files=[...] / dirs=[...]) limited to those files or that folder."""
 
-    def run(self, files=None, dirs=None, hide_outside=False, one=None, many=None):
+    def run(self, scope="all", files=None, dirs=None, context=False, group=None, index=None, hide_outside=False, one=None, many=None):
+        if scope == "current" and not files and not dirs:
+            files = [menu_file(self.window, None, group, index)]
+
         def go(repo):
             limit, err = side_bar_limit(self.window, files, dirs, sync_folder(self.window, repo))
             if err:
@@ -1092,15 +1291,24 @@ class GhlDownloadCommand(sublime_plugin.WindowCommand):
             start(self.window, "download", limit, repo)
         repo_then(self.window, go, files, dirs)
 
-    def is_visible(self, files=None, dirs=None, hide_outside=False, one=None, many=None):
+    def is_enabled(self, scope="all", files=None, dirs=None, context=False, group=None, index=None, hide_outside=False, one=None, many=None):
+        if not project_window(self.window):
+            return False
+        if scope == "current" and not files and not dirs:
+            return repo_for(self.window, menu_file(self.window, None, group, index)) is not None
+        return True
+
+    def is_visible(self, scope="all", files=None, dirs=None, context=False, group=None, index=None, hide_outside=False, one=None, many=None):
         if hide_outside and not project_window(self.window):
             return False
-        return side_bar_visible(self.window, files, dirs)
+        if files is not None or dirs is not None:
+            return side_bar_visible(self.window, files, dirs)
+        if context:
+            return project_window(self.window) and self.is_enabled(scope, group=group, index=index)
+        return True
 
-    def is_enabled(self, files=None, dirs=None, hide_outside=False, one=None, many=None):
-        return project_window(self.window)
-
-    def description(self, files=None, dirs=None, hide_outside=False, one="GitHub: Download File", many="GitHub: Download Files"):
+    def description(self, scope="all", files=None, dirs=None, context=False, group=None, index=None, hide_outside=False,
+                    one="GitHub: Download File", many="GitHub: Download Files"):
         # the caption for one / several clicked files comes from the menu entry's args ("one" / "many"), these are the fallback
         if files is not None:
             return one if len(files) <= 1 else many
@@ -1112,7 +1320,10 @@ class GhlCommitCommand(sublime_plugin.WindowCommand):
     given by the side bar (files=[...]) or the files below a side bar folder (dirs=[...]), in one commit; files
     deleted here since the last sync per delete_files; a file changed on both sides is asked for."""
 
-    def run(self, scope="all", files=None, dirs=None, context=False, group=None, index=None, hide_outside=False, one=None, many=None):
+    def run(self, scope="all", files=None, dirs=None, context=False, group=None, index=None, hide_outside=False, one=None, many=None,
+            then=None):
+        # then: {"command": ..., "args": {...}} run in this window after the commit (also when nothing had to be committed),
+        # with ghl_ok true/false in its args; not after a cancel - for other packages building on a commit
         w = self.window
         if scope == "current" and not files and not dirs:
             files = [menu_file(w, None, group, index)]
@@ -1130,7 +1341,7 @@ class GhlCommitCommand(sublime_plugin.WindowCommand):
             limit, err = side_bar_limit(w, files, dirs, folder)
             if err:
                 return error(err)
-            start(w, "commit", limit, repo)
+            start(w, "commit", limit, repo, then)
         repo_then(w, go, files, dirs)
 
     def is_enabled(self, scope="all", files=None, dirs=None, context=False, group=None, index=None, hide_outside=False, one=None, many=None):
@@ -1192,14 +1403,14 @@ class GhlStatusCommand(sublime_plugin.WindowCommand):
                 head_note = "" if plan.head == plan.state.get("head") else "   (last sync %s)" % (plan.state.get("head", "")[:7] or "never")
                 first, _, rest = plan_text(api, plan).partition("\n")
                 log(self.window, first + head_note + ("\n" + rest if rest else ""))
-        started(self.window, "Status (%s)" % ", ".join(api.repo for api, _ in pairs))
+        started(self.window, "Status: %s" % ", ".join(api.repo for api, _ in pairs))
         run_async(work)
 
 
 class GhlOpenOnlineCommand(sublime_plugin.WindowCommand):
     """Open the current file on GitHub: kind = "blob" (view), "blame" or "history"."""
 
-    def run(self, kind="blob", files=None, context=False, group=None, index=None):
+    def run(self, kind="blob", files=None, context=False, group=None, index=None, hide=False):
         v = None if files else menu_view(self.window, group, index)
         fn = menu_file(self.window, files, group, index)
         repo = repo_for(self.window, fn)
@@ -1215,9 +1426,13 @@ class GhlOpenOnlineCommand(sublime_plugin.WindowCommand):
             line = v.rowcol(v.sel()[0].begin())[0] + 1
         webbrowser.open(api.web(kind, urllib.parse.quote(path), line))
 
-    # the File Review submenu cannot be hidden (Sublime shows every submenu), so its items are disabled instead of hidden
-    def is_enabled(self, kind="blob", files=None, context=False, group=None, index=None):
+    # in the File Review submenu (which Sublime cannot hide) the items are disabled when they do not apply; as plain
+    # entries of a menu they take "hide": true and disappear instead
+    def is_enabled(self, kind="blob", files=None, context=False, group=None, index=None, hide=False):
         return project_window(self.window) and repo_for(self.window, menu_file(self.window, files, group, index)) is not None
+
+    def is_visible(self, kind="blob", files=None, context=False, group=None, index=None, hide=False):
+        return self.is_enabled(kind, files, context, group, index) if hide else True
 
 
 def syntax_for(scope, fallback, sample=None):
@@ -1260,7 +1475,7 @@ class GhlDiffCommand(sublime_plugin.WindowCommand):
     """The difference between the local file (current or clicked) and its version on the branch head, as a unified diff
     in a scratch tab. A file with unsaved changes asks whether the current (unsaved) or the saved state is compared."""
 
-    def run(self, files=None, context=False, group=None, index=None):
+    def run(self, files=None, context=False, group=None, index=None, hide=False):
         fn = menu_file(self.window, files, group, index)
         repo = repo_for(self.window, fn)
         if repo is None or not os.path.isfile(fn):
@@ -1282,7 +1497,7 @@ class GhlDiffCommand(sublime_plugin.WindowCommand):
             with open(fn, "rb") as f:
                 mine = f.read().decode("utf-8", "replace").splitlines()
         path = to_remote(self.window, os.path.relpath(fn, folder))
-        started(self.window, "Diff (%s)" % api.repo)
+        started(self.window, None, panel_only=True)   # not a transfer: its lines go to the console panel
         run_async(lambda: self.work(api, fn, path, mine))
 
     def work(self, api, fn, path, mine):
@@ -1304,19 +1519,25 @@ class GhlDiffCommand(sublime_plugin.WindowCommand):
         diff_tab(self.window, fn, "(GitHub diff)", text)
         log(self.window, "Diff %s: %s" % (path, "no difference" if text.startswith("No difference") else "shown in a tab"))
 
-    # the File Review submenu cannot be hidden (Sublime shows every submenu), so its items are disabled instead of hidden
-    def is_enabled(self, files=None, context=False, group=None, index=None):
+    # in the File Review submenu the items are disabled when they do not apply; with "hide": true they disappear instead
+    def is_enabled(self, files=None, context=False, group=None, index=None, hide=False):
         return project_window(self.window) and repo_for(self.window, menu_file(self.window, files, group, index)) is not None
+
+    def is_visible(self, files=None, context=False, group=None, index=None, hide=False):
+        return self.is_enabled(files, context, group, index) if hide else True
 
 
 class GhlRevertFileCommand(sublime_plugin.WindowCommand):
-    """Sublime's File > Revert for the clicked tab or side bar file (Sublime's own `revert` only knows the active view),
-    else the active file; enabled for a file with unsaved changes that exists on disk. Any file, no project needed."""
+    """Sublime's File > Revert for the clicked tab or side bar file, else the active file; enabled only when that file is
+    the active one, has unsaved changes and exists on disk. Any file, no project needed."""
 
     def target(self, files=None, group=None, index=None):
         fn = menu_file(self.window, files, group, index)
         v = self.window.find_open_file(fn) if fn else None
-        return v if v is not None and v.is_dirty() and os.path.isfile(fn) else None
+        active = self.window.active_view()
+        if v is None or active is None or v.id() != active.id():
+            return None
+        return v if v.is_dirty() and os.path.isfile(fn) else None
 
     def run(self, files=None, context=False, group=None, index=None, hide_outside=False):
         v = self.target(files, group, index)
@@ -1327,7 +1548,9 @@ class GhlRevertFileCommand(sublime_plugin.WindowCommand):
         return self.target(files, group, index) is not None
 
     def is_visible(self, files=None, context=False, group=None, index=None, hide_outside=False):
-        return project_window(self.window) if hide_outside else True
+        if hide_outside and not project_window(self.window):
+            return False
+        return self.target(files, group, index) is not None   # hidden wherever it does not apply, instead of greyed out
 
 
 class GhlDiffUnsavedCommand(sublime_plugin.WindowCommand):
@@ -1353,6 +1576,9 @@ class GhlDiffUnsavedCommand(sublime_plugin.WindowCommand):
 
     def is_enabled(self, files=None, context=False, group=None, index=None):
         return self.target(files, group, index) is not None
+
+    def is_visible(self, files=None, context=False, group=None, index=None):
+        return bool(files) if files is not None else True    # side bar: on a file (or several), not on a folder
 
 
 CHANGELOG = "CHANGELOG.md"
@@ -1486,32 +1712,102 @@ def make_read_only(view, tries=50):
 
 
 
-class GhlNewProjectCommand(sublime_plugin.WindowCommand):
-    """Menu bar: a project file for GitHub Light in a folder chosen (or created) in the system's folder dialog, named
-    after the folder; the project is opened and Add Repository started (the settings instead when no token is set yet).
-    The repository on GitHub is not created. Sublime 3 has no folder dialog: an input panel asks for the path."""
+_new_project = {}   # New Project: per window the folder chosen in the dialog while the command input asks the rest
 
-    def is_visible(self, hide_outside=False):
+
+class ProjectNameInputHandler(sublime_plugin.TextInputHandler):
+    """New Project: the name of the project file, prefilled with the folder's name; then the Add Repository steps."""
+
+    def __init__(self, ctx):
+        self.ctx = ctx
+
+    def name(self):
+        return "project"
+
+    def placeholder(self):
+        return "the project name"
+
+    def initial_text(self):
+        return os.path.basename(self.ctx["root"])
+
+    def validate(self, text, *rest):
+        t = text.strip()
+        return bool(t) and not re.search(r"[<>:\"/\\|?*\x00-\x1f]", t)
+
+    def preview(self, text):
+        return "Project file: %s" % os.path.join(self.ctx["root"], (text.strip() or "?") + ".sublime-project")
+
+    def description(self, text):
+        return ""                                          # the next step stands on its own
+
+    def next_input(self, args):
+        if self.ctx.get("api") is None:
+            return TokenInputHandler(self.ctx)
+        return OwnerInputHandler(self.ctx)
+
+
+class GhlNewProjectCommand(sublime_plugin.WindowCommand):
+    """Menu bar: a project file for GitHub Light in a folder chosen (or created) in the system's folder dialog; the command
+    input then asks the project name (the folder's name) and the Add Repository steps (token when there is none, owner,
+    repository, repo folder); only at the end the project file is written, with the repository in it, and opened - a
+    cancel leaves nothing. The repository on GitHub is not created. Sublime 3 has no folder dialog: an input panel asks
+    for the path."""
+
+    def is_visible(self, hide_outside=False, project=None, token=None, owner=None, repo=None, name=None, folder=None):
         return project_window(self.window) if hide_outside else True
 
-    def run(self, hide_outside=False):
-        if hasattr(sublime, "select_folder_dialog"):
-            sublime.select_folder_dialog(lambda folder: folder and self.create(folder))
-        else:
-            self.window.show_input_panel("Folder of the new GitHub project (created if missing):", "",
-                                         lambda folder: folder.strip() and self.create(folder.strip()), None, None)
+    def input(self, args):
+        ctx = _new_project.get(self.window.id())
+        if not ctx:
+            return None
+        if "project" not in args:
+            return ProjectNameInputHandler(ctx)
+        if "token" not in args and ctx.get("api") is None and "owner" not in args:
+            return TokenInputHandler(ctx)
+        if "owner" not in args:
+            return OwnerInputHandler(ctx)
+        return None
 
-    def create(self, folder):
-        folder = os.path.normpath(folder)
-        name = os.path.basename(folder)
-        if not name:
-            return sublime.error_message("GitHub Light: a drive root cannot be the project folder")
-        project = os.path.join(folder, name + ".sublime-project")
+    def run(self, hide_outside=False, project=None, token=None, owner=None, repo=None, name=None, folder=None):
+        w = self.window
+        if project is None:                                # from the menu: the folder first, then the command input
+            _new_project.pop(w.id(), None)
+            if hasattr(sublime, "select_folder_dialog"):
+                sublime.select_folder_dialog(lambda f: f and self.start(f))
+            else:
+                w.show_input_panel("Folder of the new GitHub project (created if missing):", "",
+                                   lambda f: f.strip() and self.start(f.strip()), None, None)
+            return
+        ctx = _new_project.pop(w.id(), None)
+        if not ctx:
+            return
+        self.create(ctx, project.strip(), (owner or "").strip(), repo, name, (folder or "").strip())
+
+    def start(self, root):
+        root = os.path.normpath(root)
+        if not os.path.basename(root):
+            return error_dialog("a drive root cannot be the project folder")
+        api = None
+        if (setting(None, "token") or "").strip():
+            try:
+                api = Api(None, {}, need_repo=False)
+            except ApiError:
+                api = None
+        _new_project[self.window.id()] = {"root": root, "api": api, "owner": "", "login": "", "repos": {}, "base": root}
+        self.window.run_command("show_overlay", {"overlay": "command_palette", "command": "ghl_new_project"})
+
+    def create(self, ctx, project_name, owner, repo, name, repo_folder):
+        root = ctx["root"]
+        project = os.path.join(root, project_name + ".sublime-project")
         if os.path.exists(project):
-            return sublime.error_message("GitHub Light: %s exists already" % project)
-        os.makedirs(folder, exist_ok=True)
+            return error_dialog("%s exists already" % project)
+        manual = ctx.get("api") is None
+        new = not repo and not manual
+        full = "%s/%s" % (owner, (repo or name or "").strip())
+        os.makedirs(os.path.join(root, repo_folder), exist_ok=True)
+        entry = '            "repository": %s,\n            "repo_folder": %s,\n' % (json.dumps(full), json.dumps(repo_folder.replace(os.sep, "/")))
         with open(project, "w", encoding="utf-8") as f:
-            f.write(PROJECT_TEMPLATE)
+            f.write(PROJECT_TEMPLATE.replace("            %(repository)s\n", entry))
         sublime.run_command("new_window")
         w = sublime.active_window()
         w.run_command("open_project_or_workspace", {"file": project})
@@ -1521,14 +1817,24 @@ class GhlNewProjectCommand(sublime_plugin.WindowCommand):
                 if tries > 0:
                     sublime.set_timeout(lambda: go(tries - 1), 100)
                 return
-            if (setting(w, "token") or "").strip():
-                w.run_command("ghl_add_repository")
-            else:
-                sublime.message_dialog("GitHub Light: put your token into the user settings (middle column) first, then run "
-                                       "GitHub > Add Repository… to add the project's repository.")
-                w.run_command("ghl_settings")
+            console(w, "Project %s created with repository \"%s\" (local folder \"%s\")" % (project, full, os.path.join(root, repo_folder)))
+            check_promoted_folder(w)
+            if manual:                                     # no token: nothing works without one; the settings open when there are none yet
+                sublime.status_message("GitHub Light: %s added - put the token into the user settings before the first transfer" % full)
+                if not os.path.isfile(os.path.join(sublime.packages_path(), "User", SETTINGS_FILE)):
+                    w.run_command("ghl_settings")
+                return
+            if new:
+                sublime.set_clipboard(full.split("/", 1)[1])
+                if sublime.ok_cancel_dialog("The repository %s is written to the project settings and its name copied to the clipboard.\n\n"
+                                            "GitHub Light does not create repositories: the page for creating one is opened in the browser now - "
+                                            "paste the name there and create it (empty or with a README), then Commit from here.\n\nProceed?"
+                                            % full, "Proceed"):
+                    webbrowser.open("https://github.com/new")
+                return
+            if sublime.ok_cancel_dialog("Do you want to download the repository\n%s\nto folder\n%s\nnow?" % (full, os.path.join(root, repo_folder)), "Download"):
+                start(w, "download", None, repos(w)[0])
         sublime.set_timeout(go, 200)
-
 
 PROJECT_TEMPLATE = """{
     "folders":
@@ -1537,18 +1843,83 @@ PROJECT_TEMPLATE = """{
     ],
     "settings":
     {
+        // Settings of GitHub Light for this project.
+        // Any setting can be set here and overrides the package settings.
         "github_light":
         {
-            // Settings of GitHub Light for this project. Any key of the package settings (left column of
-            // Tools > GitHub Light > Settings) can be set here and overrides it for this project - except "token".
-            // "repository" and "repo_folder" are written by GitHub > Add Repository...; backups of overwritten or
-            // deleted files go to _backup beside this file.
+            // "repository" and "repo_folder" as normal properties for a single repository, or as sub-tables of
+            // "repositories" for multiple repositories.
+            %(repository)s
         }
     }
 }
 """
 
 _add = {}        # Add Repository: per window the token's login and the repositories GitHub lists, fetched before the input opens
+
+
+def fetch_login(ctx):
+    """The token's login (once per add)."""
+    if ctx.get("api") is not None and not ctx.get("login"):
+        try:
+            ctx["login"] = ctx["api"].call("GET", "/user").get("login") or ""
+        except ApiError:
+            pass
+    return ctx.get("login") or ""
+
+
+def fetch_repos(ctx):
+    """{owner: [names]} of every repository the token sees (once per add)."""
+    if ctx.get("api") is not None and not ctx.get("fetched"):
+        ctx["fetched"] = True
+        sublime.status_message("GitHub Light: fetching your repositories…")
+        try:
+            for page in range(1, 6):
+                chunk = ctx["api"].call("GET", "/user/repos?per_page=100&page=%d&sort=full_name" % page)
+                for r in chunk:
+                    o = (r.get("owner") or {}).get("login") or ""
+                    ctx["repos"].setdefault(o.lower(), []).append(r.get("name") or "")
+                if len(chunk) < 100:
+                    break
+        except ApiError as e:
+            error(str(e))
+    return ctx["repos"]
+
+
+class TokenInputHandler(sublime_plugin.TextInputHandler):
+    """The first step when the user settings hold no token. Optional; the breadcrumb never shows the token."""
+
+    def __init__(self, ctx):
+        self.ctx = ctx
+
+    def name(self):
+        return "token"
+
+    def placeholder(self):
+        return "GitHub token (optional)"
+
+    def preview(self, text):
+        return ("Provide GitHub Token to choose an existing repository and to download it afterwards. "
+                "Optional (proceed with empty to enter data manually).")
+
+    def validate(self, text, *rest):
+        return True
+
+    def description(self, text):
+        return ""                                          # never the token; nothing at all
+
+    def next_input(self, args):
+        text = (args.get("token") or "").strip()
+        if text:                                           # into the user settings, never into the project file
+            us = sublime.load_settings(SETTINGS_FILE)
+            us.set("token", text)
+            sublime.save_settings(SETTINGS_FILE)
+            console(sublime.active_window(), "Token saved to package settings")
+            try:
+                self.ctx["api"] = Api(None, {"token": text}, need_repo=False)
+            except ApiError:
+                self.ctx["api"] = None
+        return OwnerInputHandler(self.ctx)
 
 
 class OwnerInputHandler(sublime_plugin.TextInputHandler):
@@ -1562,15 +1933,21 @@ class OwnerInputHandler(sublime_plugin.TextInputHandler):
         return "the repository's owner (user or organisation)"
 
     def initial_text(self):
-        return self.ctx.get("owner") or ""
+        return self.ctx.get("owner") or fetch_login(self.ctx)
 
     def validate(self, text, *rest):
         return bool(text.strip()) and "/" not in text
 
+    def preview(self, text):
+        login = fetch_login(self.ctx)
+        return "Owner of the repository on GitHub - a user or an organisation%s" % ((" (your login: %s)" % login) if login else "")
+
     def description(self, text):
-        return text.strip()
+        return text.strip() + " /"
 
     def next_input(self, args):
+        if self.ctx.get("api") is None:                    # no token: nothing to list, the name is typed
+            return RepoNameInputHandler(self.ctx, args["owner"].strip())
         return RepoListInputHandler(self.ctx, args["owner"].strip())
 
 
@@ -1585,7 +1962,7 @@ class RepoListInputHandler(sublime_plugin.ListInputHandler):
         return "the repository, or a new one"
 
     def list_items(self):
-        names = self.ctx["repos"].get(self.owner.lower())
+        names = fetch_repos(self.ctx).get(self.owner.lower())
         if names is None:                                  # an owner the token's list does not cover: its public repositories
             names = []
             try:
@@ -1597,18 +1974,52 @@ class RepoListInputHandler(sublime_plugin.ListInputHandler):
             except ApiError:
                 pass
             self.ctx["repos"][self.owner.lower()] = names
-        return [("New repository…", "")] + [(n, n) for n in sorted(names, key=str.lower)]
+        return [("NEW Repository…", "")] + [(n, n) for n in sorted(names, key=str.lower)]
+
+    def preview(self, value):
+        if value is None or value == "":
+            return "A repository of %s to add to the project, or a new one (its name is asked next)" % self.owner
+        return "Add %s/%s to the project" % (self.owner, value)
 
     def description(self, value, text):
-        return short_crumb(value) if value else "new"
+        return (short_crumb(value) + " <=>") if value else ""
 
     def next_input(self, args):
         if not args.get("repo"):
-            return NewRepoNameInputHandler()
-        return RepoFolderInputHandler(args["repo"])
+            return NewRepoNameInputHandler(self.ctx)
+        return RepoFolderInputHandler(self.ctx.get("folder") or args["repo"], self.ctx.get("base", ""))
+
+
+class RepoNameInputHandler(sublime_plugin.TextInputHandler):
+    """Without a token: the repository's name typed in (existing or new, the package cannot tell)."""
+
+    def __init__(self, ctx, owner):
+        self.ctx, self.owner = ctx, owner
+
+    def name(self):
+        return "repo"
+
+    def placeholder(self):
+        return "the repository's name"
+
+    def validate(self, text, *rest):
+        t = text.strip()
+        return bool(t) and re.fullmatch(r"[\w.-]+", t) is not None
+
+    def preview(self, text):
+        return "Name of the repository (no token: it cannot be looked up on GitHub; create it there yourself if it is new)"
+
+    def description(self, text):
+        return short_crumb(text) + " <=>"
+
+    def next_input(self, args):
+        return RepoFolderInputHandler(self.ctx.get("folder") or args["repo"].strip(), self.ctx.get("base", ""))
 
 
 class NewRepoNameInputHandler(sublime_plugin.TextInputHandler):
+    def __init__(self, ctx):
+        self.ctx = ctx
+
     def name(self):
         return "name"
 
@@ -1619,16 +2030,19 @@ class NewRepoNameInputHandler(sublime_plugin.TextInputHandler):
         t = text.strip()
         return bool(t) and re.fullmatch(r"[\w.-]+", t) is not None
 
+    def preview(self, text):
+        return "Name of the new repository (letters, digits, - _ .); it is created on GitHub by you afterwards"
+
     def description(self, text):
-        return short_crumb(text)
+        return short_crumb(text) + " <=>"
 
     def next_input(self, args):
-        return RepoFolderInputHandler(args["name"].strip())
+        return RepoFolderInputHandler(self.ctx.get("folder") or args["name"].strip(), self.ctx.get("base", ""))
 
 
 class RepoFolderInputHandler(sublime_plugin.TextInputHandler):
-    def __init__(self, default):
-        self.default = default
+    def __init__(self, default, base=""):
+        self.default, self.base = default, base
 
     def name(self):
         return "folder"
@@ -1642,35 +2056,77 @@ class RepoFolderInputHandler(sublime_plugin.TextInputHandler):
     def validate(self, text, *rest):
         return bool(text.strip())
 
+    def preview(self, text):
+        t = text.strip()
+        where = os.path.normpath(os.path.join(self.base, t)) if (t and self.base) else t
+        return "Repo folder - the local copy of the repository, relative to the project file: %s" % (where or "?")
+
     def description(self, text):
         return short_crumb(text)
 
 
 class GhlAddRepositoryCommand(sublime_plugin.WindowCommand):
-    """Add Repository...: a repository of the project through the command input - owner, repository (the owner's
-    repositories on GitHub, or a new one), its name for a new one, the repo folder. Writes the settings, creates the
-    folder; an existing repository offers a Download, a new one is created on GitHub by the user (the page is opened)."""
+    """Add Repository...: a repository of the project through the command input - the token when the user settings have
+    none (optional; without it the name is typed and nothing is downloaded), owner, repository (the owner's repositories
+    on GitHub, or a new one), its name for a new one, the repo folder. Writes the settings, creates the folder; an
+    existing repository offers a Download, a new one is created on GitHub by the user (the page is opened); without a
+    token the settings open at the end."""
 
-    def is_enabled(self, hide_outside=False, owner=None, repo=None, name=None, folder=None):
+    def is_enabled(self, hide_outside=False, token=None, owner=None, repo=None, name=None, folder=None, then=None):
         return self.window.project_file_name() is not None
 
-    def is_visible(self, hide_outside=False, owner=None, repo=None, name=None, folder=None):
+    def is_visible(self, hide_outside=False, token=None, owner=None, repo=None, name=None, folder=None, then=None):
         return project_window(self.window) if hide_outside else True
 
+    def context(self):
+        """The add in progress for this window, started here: the api when the user settings hold a token, the owner of
+        the project's first repository as the suggestion."""
+        w = self.window
+        ctx = _add.get(w.id())
+        if ctx is None:
+            api = None
+            if (setting(w, "token") or "").strip():
+                try:
+                    api = Api(w, {}, need_repo=False)
+                except ApiError:
+                    api = None
+            first = repos(w)[0]
+            owner = (setting(w, "repository", first) or "").split("/")[0].strip()
+            ctx = _add[w.id()] = {"api": api, "owner": owner, "login": "", "repos": {}, "base": os.path.dirname(w.project_file_name() or "")}
+        elif ctx.get("api") is None and (setting(w, "token") or "").strip():   # left over from an escaped add: the token came since
+            try:
+                ctx["api"] = Api(w, {}, need_repo=False)
+            except ApiError:
+                pass
+        return ctx
+
     def input(self, args):
-        ctx = _add.get(self.window.id())
-        if ctx and "owner" not in args:
+        if not self.window.project_file_name():
+            return None
+        ctx = self.context()
+        if "token" not in args and ctx.get("api") is None and "owner" not in args:
+            return TokenInputHandler(ctx)
+        if "owner" not in args:
             return OwnerInputHandler(ctx)
         return None
 
-    def run(self, hide_outside=False, owner=None, repo=None, name=None, folder=None):
+    def run(self, hide_outside=False, token=None, owner=None, repo=None, name=None, folder=None, then=None):
+        # from code: folder presets the repo folder step, then = {"command": ..., "args": {...}} runs once the repository
+        # is written (ghl_ok: true in its args) - for other packages building on a repository (the TTS Editor package)
         w = self.window
+        if not w.project_file_name():
+            return error("Add Repository needs an open project (a .sublime-project file)")
         ctx = _add.get(w.id())
-        if owner is None or not ctx:
-            return self.begin()
+        if owner is None or not ctx:                       # called from code without the input: open it
+            _add.pop(w.id(), None)
+            ctx = self.context()
+            ctx["folder"], ctx["then"] = (folder or "").strip(), then
+            return w.run_command("show_overlay", {"overlay": "command_palette", "command": "ghl_add_repository"})
         _add.pop(w.id(), None)
+        then = ctx.get("then")
+        manual = ctx.get("api") is None
         owner, folder = owner.strip(), (folder or "").strip()
-        new = not repo
+        new = not repo and not manual
         full = "%s/%s" % (owner, (repo or name or "").strip())
         base = os.path.dirname(w.project_file_name())
         entry = {"repository": full, "repo_folder": folder}
@@ -1681,11 +2137,24 @@ class GhlAddRepositoryCommand(sublime_plugin.WindowCommand):
         elif (block.get("repository") or "").strip():       # the second repository: the block becomes the list
             first = {k: block.pop(k) for k in PER_REPO_KEYS if k in block}
             block["repositories"] = [first, entry]
-        else:
+        else:                                               # the first repository: the simple form
             block.update(entry)
-        w.set_project_data(pd)
+        set_project_data_clean(w, pd)
         os.makedirs(os.path.join(base, folder), exist_ok=True)
-        log(w, "Repository %s added to the project, folder %s" % (full, folder))
+        check_promoted_folder(w)                           # the project data came through the API: no load/save event
+        w.run_command("refresh_folder_list")
+        console(w, "Repository \"%s\" added with local folder \"%s\"" % (full, os.path.join(base, folder)))
+        if manual:                                         # no token: nothing works without one, so the settings open
+            sublime.status_message("GitHub Light: %s added - put the token into the user settings before the first transfer" % full)
+            return w.run_command("ghl_settings")
+        if then:                                           # the caller goes on (a commit, say): the repository must exist first
+            if new:
+                sublime.set_clipboard(full.split("/", 1)[1])
+                webbrowser.open("https://github.com/new")
+                sublime.ok_cancel_dialog("The repository %s is written to the project settings and its name copied to the clipboard.\n\n"
+                                         "GitHub Light does not create repositories: the page for creating one is open in the browser - "
+                                         "paste the name there and create it (empty), then press OK here." % full, "OK")
+            return run_then(w, then)
         if new:
             sublime.set_clipboard(full.split("/", 1)[1])
             if sublime.ok_cancel_dialog("The repository %s is written to the project settings and its name copied to the clipboard.\n\n"
@@ -1694,40 +2163,139 @@ class GhlAddRepositoryCommand(sublime_plugin.WindowCommand):
                                         % full, "Proceed"):
                 webbrowser.open("https://github.com/new")
             return
-        after = lambda r: start(w, "download", None, r)
-        if sublime.ok_cancel_dialog("Repository %s added, folder \"%s\".\n\nDownload it now?" % (full, folder), "Download"):
+        if sublime.ok_cancel_dialog("Do you want to download the repository\n%s\nto folder\n%s\nnow?" % (full, os.path.join(base, folder)), "Download"):
             for r in repos(w):
                 if setting(w, "repository", r) == full and setting(w, "repo_folder", r) == folder:
-                    return after(r)
+                    return start(w, "download", None, r)
 
-    def begin(self):
+
+class GhlRenameRepoFolderCommand(sublime_plugin.WindowCommand):
+    """Side bar on a repo folder: rename the folder and keep the project in step - the repo_folder setting, a promoted
+    side-bar entry and its exclude pattern, the _backup subfolder, open tabs."""
+
+    def repo_of(self, dirs):
+        if not dirs or len(dirs) != 1:
+            return None
+        for r in repos(self.window):
+            f = sync_folder(self.window, r)
+            if f and os.path.normcase(os.path.normpath(dirs[0])) == os.path.normcase(f):
+                return r
+        return None
+
+    def is_visible(self, dirs=None):
+        return project_window(self.window) and self.repo_of(dirs) is not None
+
+    def run(self, dirs=None):
+        repo = self.repo_of(dirs)
+        if repo is None:
+            return
+        old = sync_folder(self.window, repo)
+        self.window.show_input_panel("New name of the repo folder:", os.path.basename(old),
+                                     lambda name: self.rename(repo, old, name.strip()), None, None)
+
+    def rename(self, repo, old, name):
         w = self.window
-        if not w.project_file_name():
-            return error("Add Repository needs an open project (a .sublime-project file)")
+        if not name or name == os.path.basename(old) or os.sep in name or "/" in name:
+            return
+        new = os.path.join(os.path.dirname(old), name)
+        if os.path.exists(new):
+            return error("%s exists already" % new)
         try:
-            api = Api(w, {}, need_repo=False)
-        except ApiError as e:
-            return error(str(e))
-        first = repos(w)[0]
-        owner = (setting(w, "repository", first) or "").split("/")[0].strip()
-        sublime.status_message("GitHub Light: fetching your repositories…")
-
-        def work():
-            found = {}
+            os.rename(old, new)
+        except OSError as e:
+            return error("the folder could not be renamed: %s" % e)
+        set_repo_setting(w, repo, "repo_folder", folder_setting(w, new))
+        pd, entries, roots, base = side_bar_entries(w, old)
+        badge = str(setting(w, "promoted_folder_badge", repo) or "").strip()
+        for e in entries:                                  # a promoted entry follows the folder
+            e["path"] = folder_setting(w, new)
+            if e.get("name"):
+                e["name"] = "%s %s" % (name, badge) if badge else name
+        for root in roots:                                 # ... and so does the root's exclude pattern
+            pats = root.get("folder_exclude_patterns") or []
+            if pats:
+                rb = os.path.normpath(os.path.join(base, root.get("path") or "")) if not os.path.isabs(root.get("path") or "") else root["path"]
+                for rel_old, rel_new in [(os.path.relpath(old, rb).replace(os.sep, "/"), os.path.relpath(new, rb).replace(os.sep, "/"))]:
+                    for i, pat in enumerate(pats):
+                        if pat in (rel_old, "*/" + rel_old):
+                            pats[i] = rel_new if "/" not in rel_new else "*/" + rel_new
+        if entries or any(root.get("folder_exclude_patterns") for root in roots):
+            set_project_data_clean(w, pd)
+        ob = os.path.join(backup_root(w, old), "")      # _backup/<old name>/ with several repositories
+        if multi(w) and os.path.isdir(ob):
             try:
-                login = api.call("GET", "/user").get("login") or ""
-                for page in range(1, 6):
-                    chunk = api.call("GET", "/user/repos?per_page=100&page=%d&sort=full_name" % page)
-                    for r in chunk:
-                        o = (r.get("owner") or {}).get("login") or ""
-                        found.setdefault(o.lower(), []).append(r.get("name") or "")
-                    if len(chunk) < 100:
-                        break
-            except ApiError as e:
-                return error(str(e))
-            _add[w.id()] = {"api": api, "owner": owner or login, "login": login, "repos": found}
-            ui(w.run_command, "show_overlay", {"overlay": "command_palette", "command": "ghl_add_repository"})
-        run_async(work)
+                os.rename(ob.rstrip(os.sep), os.path.join(os.path.dirname(ob.rstrip(os.sep)), name))
+            except OSError:
+                pass
+        for v in w.views():                                # open tabs follow their files
+            fn = v.file_name()
+            if fn and inside(old, fn):
+                v.retarget(os.path.join(new, os.path.relpath(fn, old)))
+        w.run_command("refresh_folder_list")
+        console(w, "Repo folder \"%s\" renamed to \"%s\" (%s)" % (old, new, repo_name(w, repo)))
+
+
+class GhlRemoveRepositoryCommand(sublime_plugin.WindowCommand):
+    """Remove Repository...: the entry leaves the project settings (the "repositories" list stays a list, also with one
+    entry left), a promoted side-bar entry goes, then Sublime's own Delete Folder takes the folder to the trash after
+    its question. From the side bar (dirs) the clicked repo folder, else the repository is chosen."""
+
+    def is_enabled(self, dirs=None, hide_outside=False):
+        return project_window(self.window)
+
+    def is_visible(self, dirs=None, hide_outside=False):
+        if dirs is not None:
+            return project_window(self.window) and GhlRenameRepoFolderCommand(self.window).repo_of(dirs) is not None
+        return project_window(self.window) if hide_outside else True
+
+    def run(self, dirs=None, hide_outside=False):
+        if dirs:
+            repo = GhlRenameRepoFolderCommand(self.window).repo_of(dirs)
+            if repo is not None:
+                return self.remove(repo)
+        choose_repo(self.window, self.remove, "Repository to remove:")
+
+    def remove(self, repo):
+        w = self.window
+        name, folder = repo_name(w, repo), sync_folder(w, repo)
+        full, rf = setting(w, "repository", repo), setting(w, "repo_folder", repo)   # resolved: the one-repository form has an empty entry
+        if folder and os.path.isdir(folder):
+            if not sublime.ok_cancel_dialog("Remove the repository %s from the project and move its folder\n%s\nto the trash?"
+                                            % (name, folder), "Remove"):
+                return
+            try:
+                from Default.send2trash import send2trash  # the module Sublime's own Delete Folder uses
+                send2trash(folder)
+            except Exception as e:                         # no module, or the move failed: Sublime's command does it (its own dialog)
+                console(w, "Remove Repository: the folder could not be moved to the trash directly (%s) - Sublime's Delete Folder is asked" % e)
+                w.run_command("delete_folder", {"dirs": [folder]})
+                if os.path.isdir(folder):
+                    return console(w, "Remove Repository: the folder %s is still there, the project is unchanged" % folder)
+        elif not sublime.ok_cancel_dialog("Remove the repository %s from the project?\n\nIts folder\n%s\ndoes not exist."
+                                          % (name, folder), "Remove"):
+            return
+        self.remove_entry(repo, name, folder, full, rf)
+
+    def remove_entry(self, repo, name, folder, full, rf):
+        """The repository leaves the project settings, its promoted side-bar entry and the exclude pattern of the root."""
+        w = self.window
+        pd = w.project_data() or {}
+        block = pd.setdefault("settings", {}).setdefault(PROJECT_KEY, {})
+        lst = block.get("repositories")
+        if not isinstance(lst, list):                      # the one-repository form becomes the list, then the entry goes
+            lst = block["repositories"] = [{k: block.pop(k) for k in PER_REPO_KEYS if k in block}]
+        lst[:] = [e for e in lst if not (isinstance(e, dict) and e.get("repository") == full and e.get("repo_folder") == rf)]
+        _, entries, roots, base = side_bar_entries(w, folder)
+        pd["folders"] = [e for e in (pd.get("folders") or []) if e not in entries]
+        for root in [e for e in pd["folders"] if e in roots]:   # the root entries hid the folder: the exclude pattern goes too
+            rel = os.path.relpath(folder, os.path.normpath(os.path.join(base, root.get("path") or ""))).replace(os.sep, "/")
+            pats = root.get("folder_exclude_patterns") or []
+            root["folder_exclude_patterns"] = [q for q in pats if q not in (rel, "*/" + rel)]
+            if not root["folder_exclude_patterns"]:
+                del root["folder_exclude_patterns"]
+        set_project_data_clean(w, pd)
+        console(w, "Repository \"%s\" removed from the project (folder \"%s\")" % (name, folder))
+        w.run_command("refresh_folder_list")
 
 
 _pending_release = None      # the release waiting for its notes tab (one at a time)
@@ -1792,7 +2360,7 @@ def promote_folder(window, folder, mode, badge, top):
                 changed = True
     if changed:
         pd["folders"] = folders
-        window.set_project_data(pd)
+        set_project_data_clean(window, pd)
     return changed
 
 
@@ -1808,8 +2376,26 @@ def check_promoted_folder(window):
 
 
 class GhlProjectListener(sublime_plugin.EventListener):
+    def on_query_context(self, view, key, operator, operand, match_all):
+        """Key-binding context "ghl_project": the view's window is a GitHub Light project."""
+        if key != "ghl_project":
+            return None
+        value = project_window(view.window())
+        if operator == sublime.OP_EQUAL:
+            return value == bool(operand)
+        if operator == sublime.OP_NOT_EQUAL:
+            return value != bool(operand)
+        return None
+
     def on_load_project_async(self, window):
         check_promoted_folder(window)
+        if project_window(window):
+
+            def check():
+                for repo in repos(window):
+                    if sync_folder(window, repo) and (setting(window, "repository", repo) or "").strip():
+                        repo_folder_ok(window, repo)
+            sublime.set_timeout(check, 500)
 
     def on_post_save_async(self, view):
         w = view.window()
@@ -1868,6 +2454,13 @@ class VersionInputHandler(sublime_plugin.ListInputHandler):
                    [sublime.ListInputItem("Specify a different tag…", "")]
         return [(prefix + v, v) for v, d in options] + [("Specify a different tag…", "")]
 
+    def preview(self, value):
+        current = self.ctx["current"]
+        cur = "no version tag yet" if current is None else "current %s%d.%d.%d" % ((self.ctx["prefix"],) + current)
+        if not value:
+            return "Release with a tag of your own (%s)" % cur
+        return "Release %s%s (%s)" % (self.ctx["prefix"], value, cur)
+
     def description(self, value, text):
         return (self.ctx["prefix"] + value) if value else "Specify tag"
 
@@ -1894,6 +2487,12 @@ class TagInputHandler(sublime_plugin.TextInputHandler):
         t = text.strip()
         return bool(t) and t != self.prefix and " " not in t
 
+    def preview(self, text):
+        t = text.strip()
+        v = SEMVER_RE.fullmatch(t[len(self.prefix):] if t.startswith(self.prefix) else t)
+        return "The tag, typed in - a version (%s1.2.3) gets the moving tag and the message file as usual%s" \
+               % (self.prefix, "" if v or not t or t == self.prefix else "; \"%s\" is not a version" % t)
+
     def description(self, text):
         return short_crumb(text)
 
@@ -1907,6 +2506,10 @@ class LabelInputHandler(sublime_plugin.ListInputHandler):
 
     def list_items(self):
         return [("Latest release", "latest"), ("Pre-release", "pre"), ("No label", "none")]
+
+    def preview(self, value):
+        return {"latest": "Marked as the latest release of the repository", "pre": "Marked as a pre-release; the latest release stays as it is",
+                "none": "Neither latest nor pre-release"}.get(value, "Label of the release")
 
     def description(self, value, text):
         return {"latest": "latest", "pre": "pre-release", "none": "no label"}.get(value, text)
@@ -1924,6 +2527,9 @@ class TitleInputHandler(sublime_plugin.TextInputHandler):
 
     def initial_text(self):
         return self.tag
+
+    def preview(self, text):
+        return "Title of the release on GitHub (the tag when left as it is); the notes come next in a tab"
 
     def description(self, text):
         return short_crumb(text)
@@ -1990,7 +2596,7 @@ class GhlReleaseCommand(sublime_plugin.WindowCommand):
             notes = read_unreleased(folder)
             if notes is None:
                 return error("No \"Unreleased\" section found in %s (expected a heading \"## [Unreleased]\")" % os.path.join(folder, CHANGELOG))
-        started(self.window, "Create Release (%s)" % api.repo, panel_only=True)
+        started(self.window, "Create Release: %s" % api.repo, panel_only=True)
         if notes is not None:
             if not notes:
                 if not sublime.ok_cancel_dialog("The \"Unreleased\" section of %s is empty.\n\nRelease anyway (empty notes%s)?"
@@ -2074,10 +2680,17 @@ class GhlReleaseCommand(sublime_plugin.WindowCommand):
             log(self.window, "Error: could not write the release files: %s" % e)
             return error("Could not write the release files: %s" % e)
         log(self.window, "Finished, release %s created: %s" % (tag, rel.get("html_url", "")))
-        ui(sublime.status_message, "GitHub Light: release %s created" % tag)
-        if not version:
-            return log(self.window, "No moving tag: %s is not a version tag" % tag)
+        ui(sublime.status_message, "release %s created" % tag)
         mode = setting(self.window, "moving_tag", api.entry)
+        if not version and mode in ("major", "minor"):            # a fixed tag name ("latest") is moved all the same
+            return log(self.window, "No moving tag: %s is not a version tag" % tag)
+        if not version and mode == "ask":                         # no version to derive v1 / v1.2 from: the Move Tag input instead
+            try:
+                current = latest_version(api, prefix)
+            except ApiError as e:
+                return error(str(e))
+            _movetag[self.window.id()] = {"api": api, "prefix": prefix, "current": current, "sha": sha}
+            return ui(self.window.run_command, "show_overlay", {"overlay": "command_palette", "command": "ghl_move_tag"})
         if mode == "ask":
             ui(self.ask_moving, api, prefix, version, sha)
         else:
@@ -2116,7 +2729,7 @@ def move_tag(window, api, name, sha):
         log(window, "Tag %s already points to %s" % (name, label(sha)))
     else:
         log(window, "Tag %s moved from %s to %s" % (name, label(old), label(sha)))
-    ui(sublime.status_message, "GitHub Light: tag %s -> %s" % (name, label(sha)))
+    ui(sublime.status_message, "tag %s -> %s" % (name, label(sha)))
 
 
 class MoveTagInputHandler(sublime_plugin.ListInputHandler):
@@ -2140,6 +2753,10 @@ class MoveTagInputHandler(sublime_plugin.ListInputHandler):
         else:
             items = [(prefix + "1", prefix + "1")]
         return items + [("Specify a different tag…", "")]
+
+    def preview(self, value):
+        sha = self.ctx["sha"][:7]
+        return ("Create or move %s to the branch head %s" % (value, sha)) if value else "A tag of your own, created or moved to the branch head %s" % sha
 
     def description(self, value, text):
         return value or "Specify tag"
@@ -2178,7 +2795,7 @@ class GhlMoveTagCommand(sublime_plugin.WindowCommand):
         if not p:
             return
         api, folder = p
-        started(self.window, "Move Tag (%s)" % api.repo, panel_only=True)
+        started(self.window, None, panel_only=True)
         prefix = setting(self.window, "tag_prefix", api.entry) or ""
 
         def work():

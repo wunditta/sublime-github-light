@@ -10,9 +10,8 @@
     // The repository the repo folder is synced with, as "owner/name" (e.g. "wunditta/sublime-github-light")
     "repository": "",
 
-    // The repo folder: the local working copy of the repository, what is synced. Empty = the first folder of the project
-    // (the top one in the side bar). Absolute or relative path (a relative path is taken from the folder holding the
-    // project file); Add Repository... sets this (default: the repository's name).
+    // Local working copy of the repository (which is synced), relative to the project file (or absolute).
+    // Empty = the first folder of the project (the top one in the side bar).
     "repo_folder": "",
 
     // The branch for file transfer.
@@ -34,30 +33,37 @@
     "release_label": "latest",
 
     // Adds or updates a moving tag. If you use this you need to update this after each new release! A moving tag is a long time
-    // support tag, which points to a real release and does not change with each new release (e.g.  v1 that always points to the
+    // support tag, which points to a real release and does not change with each new release (e.g. v1 that always points to the
     // latest v1.x.x release). Especially GitHub Actions are referenced that way to stay valid for a longer time
     // (e.g. `uses: owner/action@v1`).
     //   "ask":   ask after each release whether to move the major (v1) or minor (v1.2) tag
-    //   "major": move the major tag (v1) without asking (e.g. v1.1.1 >>> v1; v2.0.1 >>> v2)
-    //   "minor": move the minor tag (v1.2) without asking (e.g. v1.2.3 >>> v1.2; v1.3.4 >>> v1.3)
+    //   "major": move the major tag (v1) without asking (e.g. v1.1.1 -> v1; v2.0.1 -> v2).
+    //            If the current tag has another pattern the moving tag is not updated/added.
+    //   "minor": move the minor tag (v1.2) without asking (e.g. v1.2.3 >>> v1.2; v1.3.4 >>> v1.3); like major only this pattern.
     //   "":      do not create or update a moving tag
     //   any other value: a fixed tag name that is moved to every release (e.g. "latest")
     "moving_tag": "",
 
-    // For Sublime Packages: True: works like "release_notes_from_changelog" but writes the text into `messages/<tag>.txt`
-    // and binds it to messages.json. Sublime's Package Control shows this to users of a Sublime Text package after an upgrade.
+    // For Sublime Packages: True: works like "release_notes_from_changelog" but writes the text into `messages/<tag>.txt` and
+    // binds it to messages.json. Sublime's Package Control shows this to users of a Sublime Text package after an upgrade. Note:
+    // The message file is only created if the tag follows the semantic versioning pattern (e.g. v1.2.3), as a sublime package
+    // has to follow it (not matching releases are ignored or risk a warning)).
     "sublime_version_files": false,
 
     // ------------------------------------------ Recommended per Repository - End ------------------------------------------
+
+    // Personal access token (GitHub > Settings › Credentials › Fine-grained personal access tokens › Generate new token, limited
+    // to the repository, with the permission "Contents: Read and write".
+    "token": "",
 
     // The repo folder as its own entry in the side bar (above the project folder), so it stands out:
     //     false = nothing is touched
     //     true = the entry is added and the project folder hides the repo folder (folder_exclude_patterns)
     //     "duplicate" = like above, but the project folder shows it too.
     // This does not take effect immediately in some cases. Just restart Sublime to update.
-    // Existing entries are never moved or removed (set it to false and delete the entry yourself to undo).
+    // No files or folders are renamed or moved.
     "promote_repo_folder": false,
-    // Appended to the promoted folder's name; empty = the plain folder name.
+    // Appended to the promoted folder's name (default: "\u2605" is ★ star).
     "promoted_folder_badge": "\u2605",
 
     // Local folder names, which stand for differently named folders on GitHub (only first folder level).
@@ -66,10 +72,6 @@
 
     // Files never downloaded or committed (glob patterns, matched against the full relative path and the file name).
     "ignore": [".github-sync-hash.json", "_backup", "*.sublime-workspace", "*.sublime-project", ".DS_Store", "Thumbs.db"],
-
-    // Personal access token (GitHub > Settings › Credentials › Fine-grained personal access tokens › Generate new token, limited
-    // to the repository, with the permission "Contents: Read and write".
-    "token": "",
 
     // Shows a confirmation dialog with a summary of what will be done (number of files to write, skip, delete, conflicts, etc).
     // The output panel shows the full list of files with their actions (in case of ambiguity a suggestion is shown if possible).
