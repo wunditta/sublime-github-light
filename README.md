@@ -7,9 +7,11 @@ Repository: https://github.com/wunditta/sublime-github-light
 ## Features
 
 * Sync, download or commit one or all files
-* Create a release
+* Create a release (including moving tag)
 * View a file's history or blame in the browser
-* Nothing more — no branches, no merging, no history on local disk (but backups for deleted files).
+* Diff a file between local and repo, also between unsaved and saved status
+* Assists with project maintenance (new GitHub Light projects, adding/removing/renaming repos)
+* Nothing more — no real branching, no merging, no full history on local disk (but backups for deleted files).
 
 ## Usage
 
@@ -17,20 +19,21 @@ Repository: https://github.com/wunditta/sublime-github-light
 
 | Command | What it does |
 |---|---|
-| **Diff Unsaved Changes…** | The unsaved changes of an open file against its saved state as a "diff" in a scratch tab (if you want it shown in the console use Sublime's "Show Unsaved Changes…"). |
-| **Show Project Changes…** | Is basically a simulated Sync and lists the files and the actions, which a sync would use in the output panel. This functions is useful to get an overview of what are the differences between GitHub and your local files. |
-| **Diff GitHub and Local in Sublime**<br>*(within menu item "File Review")* | Shows the difference between the local file and its version on GitHub as "diff" in a scratch tab. For unsaved files you are asked whether the current or the saved state should be compared. |
-| **View Online** / **Blame Online**<br>*(within menu item "File Review")* | Opens the current file on GitHub at the line the cursor is on. |
-| **History Online**<br>*(within menu item "File Review")* | Opens the commit history of the current file on GitHub. |
-| **Sync** | Syncs in both directions by comparing the hash patterns since the last sync, so a conflict (both sides changed) or file deletions (an already synced file is missing) can be detected reliably. If there is no hash pattern this is not possible and you need to decide which side prevails (either for all files, or per file). Note: if or when a confirmation dialog is shown, and how unclear situations should be resolved, depend on the settings `conflict_and_delete_files` and `confirm_file_transfer`, but regardless of the chosen settings, no data can be lost silently (also see *Categories, conflicts and the confirmation dialog*). |
-| **Download** | Works similar to "Sync" but only downloads files from GitHub to the repo folder. Pressing "OK" in the confirmation dialog downloads forcefully, regardless of which file is newer, or if there is an unresolved conflict (however, setting `conflict_and_delete_files` is still honored); for a safer way use "As suggested". |
-| **Commit All / Current File** | Commits the current file or all files in the repo folder in the same way as download works (you will be asked to save unsaved files first). With `ask_commit_message` you can provide one. |
-| **Create Release** | See *How to Release* for details. |
-| **Move Tag** | Creates or updates a pointer tag to the current branch head (see below *Moving Tag*). The command input offers the moving tags of the current version (`v1`, `v1.2`) or *Specify a different tag…* to type one. |
-| **New Project…** | Creates a GitHub Light project in a folder of your choice (see *New Project* below). |
-| **Add Repository…** | Adds a repository to the project (see *Add Repository* below). |
-| **Remove Repository…** | Removes a repository and its local folder from the project (deletes folder and removes settings). If  the local folder is missing it only removes the settings. |
+| **Sync Repository…** | Syncs in both directions by comparing the hash values since the last sync, so a conflict (both sides changed) or file deletions (an already synced file is missing) can be detected reliably. Without the hash values you need to decide which side prevails (either for all files, or per file). Note: if or when a confirmation dialog is shown, and how unclear situations should be resolved, depend on the settings `conflict_and_delete_files` and `confirm_file_transfer`. |
+| **Commit Current File…**<br>**Commit Repository…** | Commits the current file or all files in the repo folder in the same way as download works (you will be asked to save unsaved files first). With `ask_commit_message` you can provide one. |
+| **Download Repository…** | Works similar to "Sync" but only downloads files from GitHub to the repo folder. Pressing "OK" in the confirmation dialog downloads forcefully, regardless of which file is newer, or if there is an unresolved conflict (however, setting `conflict_and_delete_files` is still honored); for a safer way use "As suggested". |
+| **Show Sync Status…** | Is basically a simulated Sync and lists the files and the actions, which a sync would use in the output panel. This functions is useful to get an overview of what are the differences between GitHub and your local files. |
+| **Create Release** | See **How to Release** for details. |
+| **Move Tag** | Creates or updates a pointer tag to the current branch head (see **Moving Tag**). |
+| **Diff Unsaved Changes…** | The diff of an unsaved file against its saved state in a full size tab (Sublime's "Show Unsaved Changes…" does the same, but in the console). |
+| **Diff GitHub and Local**<sup>1)</sup> | The diff between the local file (choose between unsaved and saved state) and its version on GitHub. |
+| **View on GitHub**<sup>1)</sup><br>**Blame on GitHub**<sup>1)</sup> | Opens the current file on GitHub at the line the cursor is on. |
+| **History on GitHub**<sup>1)</sup> | Opens the commit history of the current file on GitHub. |
+| **New Project…** | Creates a GitHub Light project in a folder of your choice (see **New Project** below). |
+| **Add Repository…** | Adds a new or existing repository to the project (see **Add Repository** below). |
+| **Remove Repository…** | Removes a repository and its local folder from the project (deletes folder and removes settings). |
 | **Rename Repo Folder…** | Renames the folder and updates the project settings accordingly. Always use this for repo folders instead of Sublime's Rename. |
+<sup>1)</sup> Found below menu item "File Review on GitHub".
 
 ### Accessing Commands
 
@@ -43,7 +46,7 @@ Repository: https://github.com/wunditta/sublime-github-light
 
 #### Create Release
 
-1. **Repository**: in a project with several repositories the one of the active file is taken, else a quick panel asks (see *Multiple Repositories in a Project*).
+1. **Repository**: in a project with several repositories the one of the active file is taken, else a quick panel asks (see **Multiple Repositories**).
 2. **Release tag**: Choose or enter a release tag. The latest version tag of the repository is read and these default options are offered: according to semantic versioning, each increasing one level:
     * "patch" (typically for bug fixing; e.g. vx.x.1 -> vx.x.2)
     * "minor" (backwards compatible changes; e.g. vx.3.8 -> vx.4.0)
@@ -52,21 +55,21 @@ Repository: https://github.com/wunditta/sublime-github-light
     * **Specify a different tag…**: type the tag yourself (prefilled with `tag_prefix`). Note: also see settings `moving_tag` and `sublime_version_files`.
 3. **Release title** (depends on `ask_release_details`): Prefilled with the tag
 4. **Release notes** (depends on `ask_release_details`): Can be written in an editor tab with Markdown highlighting.
-    * **CHANGELOG.md**: If you maintain a CHANGELOG.md file (in the root of the repo folder) the editor tab is prefilled with the text from it. See below *Release notes from the changelog*.
+    * **CHANGELOG.md**: If you maintain a CHANGELOG.md file (in the root of the repo folder) the editor tab is prefilled with the text from it. See below **Release Notes from Changelog**.
     * The top of the panel shows how to confirm the release (buttons, **Ctrl+S**, etc).
 5. **Release label** (only when `release_label` is "ask"): latest / pre-release / none
 6. Tag and release are created on the branch head. Note: publishing on the marketplace cannot be done that way, so you would need to enable this manually (only once, further releases keep it).
-7. If you use moving/reference tags see section *Moving Tag*.
+7. If you use moving/reference tags see section **Moving Tag**.
 
 #### Moving Tag
 
-A **moving tag** is a tag, which is redirected to another tag. It is called moving as in most cases it is updated to point to the latest release tag, or to the latest stable release. Normally it only shows the first or first two levels, such as `v1` or `v1.2`. Thus, a reference to the repo with the moving tag always gets the latest compatible version without the need to change the reference. Some projects offer a `latest` tag in the same spirit.
+A **moving tag** is a tag, which is redirected to another tag. It is called moving as in most cases it is updated to point to the latest release tag, or to the latest stable release. Normally it only shows the first or first two levels, such as `v1` or `v1.2`. Thus, a reference with a moving tag always points to the latest compatible version without the need to change the reference. Note: Some projects offer a `latest` tag in the same spirit.
 
 Moving tags are especially common for **GitHub Actions**, which users reference exactly this way (`uses: owner/action@v1`).  
 
 Sublime's Package Control and most other package managers read the real version tags, so for a Sublime package or an ordinary repository you may not need this function.
 
-#### Release notes from the changelog
+#### Release Notes from Changelog
 
 This package supports a `CHANGELOG.md` in the ["Keep a Changelog"](https://keepachangelog.com) form. The changes, which are yet unreleased, are written under section `## [Unreleased]` (tied to heading level 2). When `release_notes_from_changelog` is enabled, the release notes are taken from this section (as suggestion). After the release, the section is automatically renamed to `## [vx.y.z] - <today>` and adds a new heading `## [Unreleased]` above. If this section is not available a reminder dialog is shown.
 
@@ -93,14 +96,14 @@ When `sublime_version_files` is enabled, the same information is written to Pack
 ### Projects and Repositories
 
 * A project usually is kept within one folder and has a local copy of one repo in a subfolder (`repo_folder`). In the project root the central project files, e.g. the specs, roadmap, are stored, which are not synced with GitHub.
-* For each new repo on GitHub create a new project within Sublime: See *New Project* below.
-* However, sometimes the task is bigger and for example the central documents cover multiple repositories. GitHub Light supports this. Each repo will stay in its own subfolder. See *Add Porject* below.
+* For each new repo on GitHub create a new project within Sublime: See **New Project** below.
+* However, sometimes the task is bigger and for example the central documents cover multiple repositories. GitHub Light supports this. Each repo will stay in its own subfolder. See **Add Project** below.
 
 #### New Project
 
 **Tools > GitHub Light > New Project...**: Creates a new GitHub Light project:
 1. Choose (or create) the **project folder** in the dialog. The project file `<folder name>.sublime-project` is written into it. Note: if you want a different file name you can use **Project > Save as...** (and delete the old files).
-2. The following steps are equal to *Add Repository* below.
+2. The following steps are equal to **Add Repository** below.
 
 #### Add Repository
 
@@ -111,6 +114,15 @@ When `sublime_version_files` is enabled, the same information is written to Pack
 4. **Local Repository Folder**: Specify the name (default: name of the repo) of the local folder, which is created below the project folder (you can also provide a relative or absolute path).
 5. If you chose an existing repo: You are asked if the repo should be downloaded now.
 6. If you chose a new repo: You need to create it manually on GitHub. The repo name you chose is copied to the clipboard and you are asked if the create repo page on GitHub should be opened.
+
+#### Branches
+
+The only support is that you can specify the branch to which to commit with setting `"branch"` (set in project settings).
+
+However, you can actually maintain multiple branches with this package. Just add each branch as new repository and set the specific `"branch"` in each repository entry. The consequences are:
+* Each local repo will hold the full branch, i.e. most files will be identical between branches but still stored multiple times
+* All package functions stay consistent. Committing each branch alternatingly will be fine as the files are compared by hash values and committed only if different in content (against their branch).
+* Merging and keeping the branches in Sublime consistent has to be done manually. Therefore, after a merge make sure to **Download** the branch, which received the merge (and if you deleted the merged branch on GitHub you may also want to delete the repo in Sublime with **Remove Repository**).
 
 ## Installation & Setup
 
@@ -158,13 +170,15 @@ Install via [Package Control](https://packagecontrol.io): `Package Control: Inst
 }
 ```
    Without `repo_folder` the first added folder of the project is the repo folder.
-6. **Initial download**: **Tools › GitHub Light › Download**
+6. **Initial download**: **Tools › GitHub Light › Download Repository…**
 
-### Multiple Repositories in a Project
+### Multiple Repositories
 
-The recommended setup is one repository per project (see *Projects and Repositories*). However, a project can hold several repositories. To add a repo you can:
-* **Add Repository...** (*Tools > GitHub Light >*): A guided procedure (see *Add Repository*).
-* **Manually** (*Project > Edit Project*): The `github_light` block of the project file gets a list entry `"repositories"` with an item per repo, which holds the repo specific settings.
+#### Setup
+
+The recommended setup is one repository per project (see **Projects and Repositories**). However, a project can hold several repositories. To add a repo you can:
+* **Add Repository...** (**Tools > GitHub Light >**): A guided procedure (see **Add Repository**).
+* **Manually** (**Project > Edit Project**): The `github_light` block of the project file gets a list entry `"repositories"` with an item per repo, which holds the repo specific settings.
 * Any settings can be defined on a per repo level, or per project here. This results in the following hierarchy of settings:
   1. Repo (`.sublime-project` in project folder): A setting is looked up in the repository specific section,
   2. Project (`.sublime-project` in project folder): then in the project specific entries (children of `github_light`),
@@ -190,27 +204,19 @@ The recommended setup is one repository per project (see *Projects and Repositor
 }
 ```
 
+#### What Changes
+
 * **How commands choose the repo**:
   * The repo of the active file (if none a dialog will ask for one).
   * If issued from the sidebar, tab header, or text area context menu, the repo of the chosen file or folder. the one whose folder holds the clicked file or folder (side bar, tab, text area) or the active file.
   * A project with one repository does not ask.
-* **Show Project Changes…** reports every repository, one block each.
+* **Show Sync Status…** reports every repository, one block each.
 * Backups go to `_backup/<repo folder name>/` (with one repository to `_backup/`, as before); the state file lives in each repo folder.
-
 
 ### Key bindings
 
-* No keys are bound by default (except see below). *Preferences › Package Settings › GitHub Light › Key Bindings* shows all available commands (commented out). Copy the ones you want to the right-hand side. All key bindings only work within a GitHub Light project (except for **Diff Unsaved Changes**, **New project**, and **Settings**). Note: `primary` is Ctrl on Windows and Linux, ⌘ on macOS.
+* No keys are bound by default (except see below). **Preferences › Package Settings › GitHub Light › Key Bindings** shows all available commands (commented out). Copy the ones you want to the right-hand side. All key bindings only work within a GitHub Light project (except for **Diff Unsaved Changes**, **New project**, and **Settings**). Note: `primary` is Ctrl on Windows and Linux, ⌘ on macOS.
 * The only defined keys are for confirming the release notes (Ctrl/Cmd+S, Ctrl/Cmd+Enter) and only work in this special context, so they will not cause any conflicts.
-
-```jsonc
-[
-    { "keys": ["primary+alt+c"], "command": "ghl_commit", "args": {"scope": "current"} },
-    { "keys": ["primary+shift+alt+c"], "command": "ghl_commit", "args": {"scope": "all"} },
-    { "keys": ["primary+alt+d"], "command": "ghl_sync" }
-]
-```
-`primary` is Ctrl on Windows and Linux, ⌘ on macOS.
 
 ### Default Settings
 
@@ -331,7 +337,7 @@ The recommended setup is one repository per project (see *Projects and Repositor
     // continue or cancel.
     "release_notes_from_changelog": false,
 
-    // Where GitHub Light writes its output (Sync, Download, Commit, Show Project Changes):
+    // Where GitHub Light writes its output (Sync, Download, Commit, Show Sync Status):
     //   "console": the output panel, shown when something is written (default)
     //   "tab":     a scratch-buffer tab "GitHub Light" until you close it (will not ask for save)
     //   "none":    nothing is shown (the output still goes to the panel, open it by hand if needed)
@@ -347,6 +353,7 @@ The recommended setup is one repository per project (see *Projects and Repositor
 * The repository's wiki is a separate git repository that the API does not expose; GitHub Light cannot sync it. If you want your GitHub wiki uptodate with every commit you can write the wiki as markdown files and put them in a separate folder (e.g. `docs`) and use a GitHub action to automatically convert those files into the wiki (e.g. [publish-wiki-badges-action](https://github.com/wunditta/publish-wiki-badges-action)).
 * Repositories whose tree does not fit into one API response (tens of thousands of files) are not supported.
 
-## License
+## Misc
 
-GNU General Public License v3.0 or later — see LICENSE. Issues and suggestions: https://github.com/wunditta/sublime-github-light/issues
+* GNU General Public License v3.0 or later — see LICENSE.
+* Issues and suggestions: https://github.com/wunditta/sublime-github-light/issues

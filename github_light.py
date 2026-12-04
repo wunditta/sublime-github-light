@@ -174,6 +174,11 @@ def folder_setting(window, path):
     return path if rel.startswith("..") or os.path.isabs(rel) else rel.replace(os.sep, "/")
 
 
+def shown(window, path):
+    """A folder in a dialog or line: relative to the project file's folder when it lies below it, else as it is."""
+    return folder_setting(window, path) if window is not None and window.project_file_name() else path
+
+
 def side_bar_entries(window, folder):
     """The project's top-level "folders" entries that are this folder (a promoted entry) and the root entries that
     exclude it, as (pd, entries, roots, base)."""
@@ -1017,7 +1022,7 @@ def review(window, api, folder, plan):
     forced = (bool(deletions) and (m == "ask" or (m == "sync" and op != "sync"))) or bool(questions)
     if confirm_transfer(window) or forced:
         verb = {"commit": "Commit to", "download": "Download from", "sync": "Sync with"}.get(op, title)
-        msg = "%s \"%s@%s\"?\n\nSummary:\n%s" % (verb, api.repo, api.branch, "\n".join("%s: %d" % (k, n) for k, n in counts))
+        msg = "%s '%s@%s'?\n\nSummary:\n%s" % (verb, api.repo, api.branch, "\n".join("%s: %d" % (k, n) for k, n in counts))
         if questions or older:
             r = sublime.yes_no_cancel_dialog(msg, "OK", "As Suggested")
             if r == sublime.DIALOG_CANCEL:
@@ -1186,6 +1191,14 @@ def apply_plan(window, api, folder, plan, message):
     ui(sublime.status_message, "%s %s" % (title.lower(), "failed" if errors else "finished"))
 
 
+def no_token_dialog(window, full):
+    """New Project / Add Repository without a token: the repository is in the project, transfers need the token."""
+    if sublime.ok_cancel_dialog("The repository '%s' was added to the project. No token is set for this repo, which is needed to transfer "
+                                "files. Set \"token\" in the user settings (see Readme for help).\n\nDo you want to open the settings now?"
+                                % full, "Open Settings"):
+        window.run_command("ghl_settings")
+
+
 def run_then(window, then, ok=True):
     """UI thread: the command a caller asked to run afterwards ({"command": ..., "args": {...}}); ghl_ok in its args tells
     whether the operation succeeded."""
@@ -1222,12 +1235,12 @@ def side_bar_limit(window, files=None, dirs=None, folder=None):
     if files:
         chosen = set(os.path.normcase(os.path.normpath(f)) for f in files if f and folder and inside(folder, f) and os.path.isfile(f))
         if not chosen:
-            return None, "The file is not inside the repo folder \"%s\"" % folder
+            return None, "The file is not inside the repo folder '%s'" % folder
         return (lambda path, lp: os.path.normcase(os.path.normpath(lp)) in chosen), None
     if dirs:
         sub = os.path.normpath(dirs[0])
         if not folder or not inside(folder, sub):
-            return None, "The folder is not inside the repo folder \"%s\"" % folder
+            return None, "The folder is not inside the repo folder '%s'" % folder
         if os.path.normcase(sub) == os.path.normcase(folder):
             return None, None
         prefix = os.path.normcase(sub) + os.sep
@@ -1506,18 +1519,14 @@ class GhlDiffCommand(sublime_plugin.WindowCommand):
             remote, _ = api.tree(head)
             sha = remote.get(path)
             if not sha:
-                log(self.window, "Diff %s: not on GitHub" % path)
                 return error("%s was not found on GitHub!" % os.path.basename(fn))
             theirs = api.blob(sha).decode("utf-8", "replace").splitlines()
         except ApiError as e:
             return error(str(e))
         diff = unified(theirs, mine, "GitHub: " + path, "local: " + path)
-        text = diff if diff else "No difference: %s is the same locally and on GitHub" % path
-        ui(self.show, fn, path, text)
-
-    def show(self, fn, path, text):
-        diff_tab(self.window, fn, "(GitHub diff)", text)
-        log(self.window, "Diff %s: %s" % (path, "no difference" if text.startswith("No difference") else "shown in a tab"))
+        if not diff:                                          # the same on both sides: a word in the status bar, no tab, no line
+            return ui(sublime.status_message, "GitHub Light: %s is the same locally and on GitHub" % os.path.basename(fn))
+        ui(diff_tab, self.window, fn, "(GitHub diff)", diff)
 
     # in the File Review submenu the items are disabled when they do not apply; with "hide": true they disappear instead
     def is_enabled(self, files=None, context=False, group=None, index=None, hide=False):
@@ -1817,22 +1826,19 @@ class GhlNewProjectCommand(sublime_plugin.WindowCommand):
                 if tries > 0:
                     sublime.set_timeout(lambda: go(tries - 1), 100)
                 return
-            console(w, "Project %s created with repository \"%s\" (local folder \"%s\")" % (project, full, os.path.join(root, repo_folder)))
+            console(w, "Project '%s' created with repository '%s' <==> local folder '%s'" % (os.path.basename(project), full, shown(w, os.path.join(root, repo_folder))))
             check_promoted_folder(w)
-            if manual:                                     # no token: nothing works without one; the settings open when there are none yet
-                sublime.status_message("GitHub Light: %s added - put the token into the user settings before the first transfer" % full)
-                if not os.path.isfile(os.path.join(sublime.packages_path(), "User", SETTINGS_FILE)):
-                    w.run_command("ghl_settings")
-                return
+            if manual:                                     # no token: nothing works without one
+                return no_token_dialog(w, full)
             if new:
                 sublime.set_clipboard(full.split("/", 1)[1])
-                if sublime.ok_cancel_dialog("The repository %s is written to the project settings and its name copied to the clipboard.\n\n"
-                                            "GitHub Light does not create repositories: the page for creating one is opened in the browser now - "
-                                            "paste the name there and create it (empty or with a README), then Commit from here.\n\nProceed?"
-                                            % full, "Proceed"):
+                if sublime.ok_cancel_dialog("The repository '%s' was added to the project and its name copied to the clipboard.\n\n"
+                    "Now, you need to create the repository in GitHub:\n"
+                    "1) The page to create a repository on GitHub opens next.\n"
+                    "2) Paste the clipboard as repo name, and complete the form." % full, "Open GitHub"):
                     webbrowser.open("https://github.com/new")
                 return
-            if sublime.ok_cancel_dialog("Do you want to download the repository\n%s\nto folder\n%s\nnow?" % (full, os.path.join(root, repo_folder)), "Download"):
+            if sublime.ok_cancel_dialog("Do you want to download the repository '%s' to folder '%s' now?" % (full, shown(w, os.path.join(root, repo_folder))), "Download"):
                 start(w, "download", None, repos(w)[0])
         sublime.set_timeout(go, 200)
 
@@ -2143,27 +2149,26 @@ class GhlAddRepositoryCommand(sublime_plugin.WindowCommand):
         os.makedirs(os.path.join(base, folder), exist_ok=True)
         check_promoted_folder(w)                           # the project data came through the API: no load/save event
         w.run_command("refresh_folder_list")
-        console(w, "Repository \"%s\" added with local folder \"%s\"" % (full, os.path.join(base, folder)))
-        if manual:                                         # no token: nothing works without one, so the settings open
-            sublime.status_message("GitHub Light: %s added - put the token into the user settings before the first transfer" % full)
-            return w.run_command("ghl_settings")
+        console(w, "Repository '%s' added with local folder '%s'" % (full, shown(w, os.path.join(base, folder))))
+        if manual:                                         # no token: nothing works without one
+            return no_token_dialog(w, full)
         if then:                                           # the caller goes on (a commit, say): the repository must exist first
             if new:
                 sublime.set_clipboard(full.split("/", 1)[1])
                 webbrowser.open("https://github.com/new")
-                sublime.ok_cancel_dialog("The repository %s is written to the project settings and its name copied to the clipboard.\n\n"
+                sublime.ok_cancel_dialog("The repository '%s' is written to the project settings and its name copied to the clipboard.\n\n"
                                          "GitHub Light does not create repositories: the page for creating one is open in the browser - "
                                          "paste the name there and create it (empty), then press OK here." % full, "OK")
             return run_then(w, then)
         if new:
             sublime.set_clipboard(full.split("/", 1)[1])
-            if sublime.ok_cancel_dialog("The repository %s is written to the project settings and its name copied to the clipboard.\n\n"
+            if sublime.ok_cancel_dialog("The repository '%s' is written to the project settings and its name copied to the clipboard.\n\n"
                                         "GitHub Light does not create repositories: the page for creating one is opened in the browser now - "
                                         "paste the name there and create it (empty or with a README), then Commit from here.\n\nProceed?"
                                         % full, "Proceed"):
                 webbrowser.open("https://github.com/new")
             return
-        if sublime.ok_cancel_dialog("Do you want to download the repository\n%s\nto folder\n%s\nnow?" % (full, os.path.join(base, folder)), "Download"):
+        if sublime.ok_cancel_dialog("Do you want to download the repository '%s' to folder '%s' now?" % (full, shown(w, os.path.join(base, folder))), "Download"):
             for r in repos(w):
                 if setting(w, "repository", r) == full and setting(w, "repo_folder", r) == folder:
                     return start(w, "download", None, r)
@@ -2199,7 +2204,7 @@ class GhlRenameRepoFolderCommand(sublime_plugin.WindowCommand):
             return
         new = os.path.join(os.path.dirname(old), name)
         if os.path.exists(new):
-            return error("%s exists already" % new)
+            return error("'%s' exists already" % shown(self.window, new))
         try:
             os.rename(old, new)
         except OSError as e:
@@ -2232,7 +2237,7 @@ class GhlRenameRepoFolderCommand(sublime_plugin.WindowCommand):
             if fn and inside(old, fn):
                 v.retarget(os.path.join(new, os.path.relpath(fn, old)))
         w.run_command("refresh_folder_list")
-        console(w, "Repo folder \"%s\" renamed to \"%s\" (%s)" % (old, new, repo_name(w, repo)))
+        console(w, "Repo folder '%s' renamed to '%s' ('%s')" % (shown(w, old), shown(w, new), repo_name(w, repo)))
 
 
 class GhlRemoveRepositoryCommand(sublime_plugin.WindowCommand):
@@ -2260,8 +2265,8 @@ class GhlRemoveRepositoryCommand(sublime_plugin.WindowCommand):
         name, folder = repo_name(w, repo), sync_folder(w, repo)
         full, rf = setting(w, "repository", repo), setting(w, "repo_folder", repo)   # resolved: the one-repository form has an empty entry
         if folder and os.path.isdir(folder):
-            if not sublime.ok_cancel_dialog("Remove the repository %s from the project and move its folder\n%s\nto the trash?"
-                                            % (name, folder), "Remove"):
+            if not sublime.ok_cancel_dialog("Remove the repository '%s' from the project and move its folder '%s' to the trash?"
+                                            % (name, shown(w, folder)), "Remove"):
                 return
             try:
                 from Default.send2trash import send2trash  # the module Sublime's own Delete Folder uses
@@ -2270,9 +2275,9 @@ class GhlRemoveRepositoryCommand(sublime_plugin.WindowCommand):
                 console(w, "Remove Repository: the folder could not be moved to the trash directly (%s) - Sublime's Delete Folder is asked" % e)
                 w.run_command("delete_folder", {"dirs": [folder]})
                 if os.path.isdir(folder):
-                    return console(w, "Remove Repository: the folder %s is still there, the project is unchanged" % folder)
-        elif not sublime.ok_cancel_dialog("Remove the repository %s from the project?\n\nIts folder\n%s\ndoes not exist."
-                                          % (name, folder), "Remove"):
+                    return console(w, "Remove Repository: the folder '%s' is still there, the project is unchanged" % shown(w, folder))
+        elif not sublime.ok_cancel_dialog("Remove the repository '%s' from the project?\n\nIts folder '%s' does not exist."
+                                          % (name, shown(w, folder)), "Remove"):
             return
         self.remove_entry(repo, name, folder, full, rf)
 
@@ -2294,7 +2299,7 @@ class GhlRemoveRepositoryCommand(sublime_plugin.WindowCommand):
             if not root["folder_exclude_patterns"]:
                 del root["folder_exclude_patterns"]
         set_project_data_clean(w, pd)
-        console(w, "Repository \"%s\" removed from the project (folder \"%s\")" % (name, folder))
+        console(w, "Repository '%s' removed from the project (folder '%s')" % (name, shown(w, folder)))
         w.run_command("refresh_folder_list")
 
 
@@ -2412,9 +2417,7 @@ class GhlReleaseNotesListener(sublime_plugin.EventListener):
     def on_pre_close(self, view):
         global _pending_release
         if _pending_release and _pending_release["view"] == view.id():
-            tag = _pending_release["tag"]
-            _pending_release = None
-            log(view.window(), "Release %s cancelled (notes tab closed)" % tag)
+            _pending_release = None                        # closing the tab cancels: nothing happened, nothing is written
 
 
 SEMVER_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
@@ -2596,14 +2599,11 @@ class GhlReleaseCommand(sublime_plugin.WindowCommand):
             notes = read_unreleased(folder)
             if notes is None:
                 return error("No \"Unreleased\" section found in %s (expected a heading \"## [Unreleased]\")" % os.path.join(folder, CHANGELOG))
-        started(self.window, "Create Release: %s" % api.repo, panel_only=True)
-        if notes is not None:
-            if not notes:
-                if not sublime.ok_cancel_dialog("The \"Unreleased\" section of %s is empty.\n\nRelease anyway (empty notes%s)?"
-                                                % (CHANGELOG, "" if ask_mode(self.window, api.entry) != "never" else ", the section is closed empty"), "Release anyway"):
-                    return log(self.window, "Release cancelled: the Unreleased section of %s is empty" % CHANGELOG)
-            else:
-                log(self.window, "Release notes from %s:\n%s" % (CHANGELOG, "\n".join("  " + l for l in notes.splitlines())))
+        started(self.window, None, panel_only=True)        # the header comes with the report, once the release is created
+        if notes is not None and not notes:
+            if not sublime.ok_cancel_dialog("The \"Unreleased\" section of '%s' is empty.\n\nRelease anyway (empty notes%s)?"
+                                            % (CHANGELOG, "" if ask_mode(self.window, api.entry) != "never" else ", the section is closed empty"), "Release anyway"):
+                return
         prefix = setting(self.window, "tag_prefix", api.entry) or ""
 
         def work():
@@ -2632,8 +2632,6 @@ class GhlReleaseCommand(sublime_plugin.WindowCommand):
                 '<b>Release notes for %s</b> &nbsp; <a href="done">Create release</a> &nbsp;|&nbsp; <a href="cancel">Cancel</a> '
                 '&nbsp; <span class="k">%s+Enter or %s+S creates the release, closing the tab cancels</span></body>' % (tag, key, key))
         v.add_phantom("ghl_release", sublime.Region(0, 0), html, sublime.LAYOUT_BLOCK, on_navigate=lambda href: self.phantom_click(v, href))
-        sublime.status_message("GitHub Light: edit the release notes, then %s+Enter or %s+S to create %s (close the tab to cancel)" % (key, key, tag))
-        log(self.window, "Release %s: edit the notes in the tab \"%s\", then %s+Enter or %s+S creates the release; close the tab to cancel." % (tag, v.name(), key, key))
         sublime.set_timeout(lambda: self.window.focus_view(v), 50)   # in front of the output tab, whatever the log did
 
     def phantom_click(self, v, href):
@@ -2651,7 +2649,12 @@ class GhlReleaseCommand(sublime_plugin.WindowCommand):
         typed = entered.strip() if entered is not None else None
         notes = typed if typed is not None else section
         label = getattr(self, "label", "latest")
-        log(self.window, "Release %s%s, title \"%s\"%s\n%s" % (
+        if self.notes is not None and not notes and section:
+            # the prefilled notes were deleted in the tab: ask, do not just drop the section text
+            if not ui_confirm("The release notes are empty (the changelog section was deleted in the tab).\n\nRelease anyway?", "Release anyway"):
+                return
+        started(self.window, "Create Release: %s" % api.repo, panel_only=True)
+        log(self.window, "Release %s%s, title '%s'%s\n%s" % (
             tag, {"pre": " (pre-release)", "none": " (no label)", "latest": " (latest release)"}.get(label, ""), title.strip() or tag,
             "" if typed is None else " (notes edited in the tab)" if typed != section.strip() else " (notes as in the changelog)",
             "\n".join("  " + l for l in notes.splitlines()) if notes else "  (no notes)"))
@@ -2659,10 +2662,6 @@ class GhlReleaseCommand(sublime_plugin.WindowCommand):
             # the changelog and the Package Control message file must be in the release: commit them first
             paths = []
             if self.notes is not None:
-                if not notes and section:
-                    # the prefilled notes were deleted in the tab: ask, do not just drop the section text
-                    if not ui_confirm("The release notes are empty (the changelog section was deleted in the tab).\n\nRelease anyway?", "Release anyway"):
-                        return log(self.window, "Release cancelled: empty notes")
                 paths.append(release_changelog(self.folder, tag, notes if notes != section.strip() else None))
             if setting(self.window, "sublime_version_files", api.entry):
                 if vstr:

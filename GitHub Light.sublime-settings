@@ -114,7 +114,7 @@
     // continue or cancel.
     "release_notes_from_changelog": false,
 
-    // Where GitHub Light writes its output (Sync, Download, Commit, Show Project Changes):
+    // Where GitHub Light writes its output (Sync, Download, Commit, Show Sync Status):
     //   "console": the output panel, shown when something is written (default)
     //   "tab":     a scratch-buffer tab "GitHub Light" until you close it (will not ask for save)
     //   "none":    nothing is shown (the output still goes to the panel, open it by hand if needed)
