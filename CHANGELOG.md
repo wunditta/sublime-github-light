@@ -4,6 +4,8 @@ Format: [Keep a Changelog](https://keepachangelog.com), versions: [Semantic Vers
 
 ## [Unreleased]
 
+## [v1.1.0] - 2026-12-04
+
 ### Added
 
 * **New Project…**: creates a new GitHub Light project and links a repository to a local folder within the project
